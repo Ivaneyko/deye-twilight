@@ -27,20 +27,27 @@ export async function setWebhook(url: string): Promise<void> {
   });
   const body = (await res.json()) as { ok: boolean; description?: string };
   if (!body.ok) throw new Error(`Telegram: ${body.description ?? res.status}`);
-  // Підказки команд у меню бота.
-  await fetch(api("setMyCommands"), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      commands: [
-        { command: "status", description: "Батарея, світло і наступне відключення" },
-        { command: "dashboard", description: "Посилання на дашборд" },
-        { command: "stop", description: "Поставити автоматику на паузу" },
-        { command: "start", description: "Увімкнути автоматику" },
-      ],
-    }),
-    signal: AbortSignal.timeout(10_000),
-  });
+  // Меню: усім — лише перегляд, власнику — ще й керування.
+  const view = [
+    { command: "status", description: "Батарея, світло і наступне відключення" },
+    { command: "dashboard", description: "Посилання на дашборд" },
+  ];
+  const control = [
+    { command: "stop", description: "Поставити автоматику на паузу" },
+    { command: "start", description: "Увімкнути автоматику" },
+  ];
+  const setCommands = async (commands: typeof view, scope: object) => {
+    const r = await fetch(api("setMyCommands"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ commands, scope }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const b = (await r.json()) as { ok: boolean; description?: string };
+    if (!b.ok) throw new Error(`Telegram: ${b.description ?? r.status}`);
+  };
+  await setCommands(view, { type: "default" });
+  await setCommands([...view, ...control], { type: "chat", chat_id: Number(ownerChat()) });
 }
 
 const api = (method: string) => {
@@ -49,9 +56,18 @@ const api = (method: string) => {
   return `https://api.telegram.org/bot${token}/${method}`;
 };
 
-export function telegram(): Notify {
+const ownerChat = () => {
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!chatId) throw new Error("Не задано TELEGRAM_CHAT_ID: напиши боту /start і запусти `bun run telegram`");
+  return chatId;
+};
+
+/** Чати з доступом лише на перегляд (TELEGRAM_VIEWER_IDS, через кому). */
+export const viewerChats = () =>
+  (process.env.TELEGRAM_VIEWER_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+
+/** Надсилання в чат; за замовчуванням — власнику (сповіщення автоматики). */
+export function telegram(chatId: string = ownerChat()): Notify {
   return async (text, options) => {
     const res = await fetch(api("sendMessage"), {
       method: "POST",

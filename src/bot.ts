@@ -7,10 +7,10 @@ import { addDays, HOUR, kyivDate, kyivToEpoch } from "./time.ts";
 import type { State, Store } from "./state.ts";
 import { formatTable } from "./tou.ts";
 
-const HELP =
-  "Команди:\n/status — батарея, світло і наступне відключення\n" +
-  "/dashboard — посилання на дашборд\n" +
-  "/stop — поставити автоматику на паузу\n/start — увімкнути автоматику";
+export type Role = "owner" | "viewer";
+
+const VIEWER_HELP = "Команди:\n/status — батарея, світло і наступне відключення\n/dashboard — посилання на дашборд";
+const HELP = `${VIEWER_HELP}\n/stop — поставити автоматику на паузу\n/start — увімкнути автоматику`;
 
 export interface BotDeps {
   store: Store;
@@ -18,6 +18,8 @@ export interface BotDeps {
   /** Запис таблиці в інвертор (для /stop у живому режимі). */
   apply?: Apply;
   live?: boolean;
+  /** Власник керує всім; глядач (напр. родина) бачить лише /status і /dashboard. */
+  role?: Role;
   /** Публічна адреса застосунку, напр. https://deye-twilight.vercel.app */
   baseUrl?: string;
   now?: () => number;
@@ -88,6 +90,11 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
   const command = text.trim().split(/[\s@]/)[0]?.toLowerCase();
   const { store } = deps;
   const live = deps.live ?? config.live;
+  const role = deps.role ?? "owner";
+
+  if (role === "viewer" && (command === "/stop" || command === "/start")) {
+    return command === "/start" ? `Привіт! ${VIEWER_HELP}` : "Ця команда доступна лише власнику.";
+  }
 
   if (command === "/stop") {
     if (await store.isPaused()) return "Автоматика вже на паузі.";
@@ -132,6 +139,6 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
     const snap = await deps.snapshot(state, { readSettings: false });
     return statusText(snap, paused, state, live);
   }
-  return HELP;
+  return role === "viewer" ? VIEWER_HELP : HELP;
 }
 

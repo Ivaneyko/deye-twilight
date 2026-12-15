@@ -27,7 +27,7 @@ test("посилання: діє до терміну, підробка й про
 
 test("/dashboard дає робоче посилання", async () => {
   const now = Date.now();
-  const store = { load: async () => emptyState(), save: async () => {}, isPaused: async () => false, setPaused: async () => {} };
+  const store = { load: async () => emptyState(), save: async () => {}, isPaused: async () => false, setPaused: async () => {}, firstSeenToday: async () => true };
   const text = await handleCommand("/dashboard", {
     store, snapshot: async () => { throw new Error("не потрібно"); }, live: true,
     baseUrl: "https://example.vercel.app", now: () => now,

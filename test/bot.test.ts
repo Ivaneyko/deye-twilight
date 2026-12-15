@@ -13,6 +13,7 @@ function memoryStore(): Store {
     save: async (s) => void (state = structuredClone(s)),
     isPaused: async () => paused,
     setPaused: async (p) => void (paused = p),
+    firstSeenToday: async () => true,
   };
 }
 
@@ -103,4 +104,17 @@ test("/status: сонце від ранку, HTML екранується", async
   // Жодних незакритих чи сторонніх тегів, крім дозволених Telegram.
   const tags = [...text.matchAll(/<\/?([a-z]+)/g)].map((m) => m[1]);
   expect(tags.every((t) => ["b", "i", "pre"].includes(t!))).toBe(true);
+});
+
+test("глядач бачить лише /status і /dashboard, /stop і /start йому недоступні", async () => {
+  const store = memoryStore();
+  const deps = { store, snapshot: async () => snap(), live: true, role: "viewer" as const, baseUrl: "https://x.app" };
+  expect(await handleCommand("/stop", deps)).toContain("лише власнику");
+  expect(await store.isPaused()).toBe(false);
+  const hello = await handleCommand("/start", deps);
+  expect(hello).not.toContain("/stop");
+  expect(await store.isPaused()).toBe(false);
+  expect(await handleCommand("/status", deps)).toContain("58%");
+  expect(await handleCommand("/dashboard", deps)).toContain("https://x.app/api/dashboard");
+  expect(await handleCommand("що?", deps)).not.toContain("/start");
 });

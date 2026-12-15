@@ -50,6 +50,8 @@ export interface Store {
    */
   isPaused(): Promise<boolean>;
   setPaused(paused: boolean): Promise<void>;
+  /** true — уперше за добу (щоб не повідомляти про той самий чат щоразу). */
+  firstSeenToday(key: string): Promise<boolean>;
 }
 
 const KEY = "deye-twilight:state";
@@ -81,12 +83,17 @@ export function redisStore(url: string, token: string): Store {
     async setPaused(paused) {
       await call(paused ? ["SET", PAUSED_KEY, "1"] : ["DEL", PAUSED_KEY]);
     },
+    async firstSeenToday(key) {
+      return (await call(["SET", `deye-twilight:seen:${key}`, "1", "NX", "EX", 86400])) === "OK";
+    },
   };
 }
 
 export function fileStore(path: string): Store {
   const pausedFile = Bun.file(`${path}.paused`);
+  const seen = new Set<string>();
   return {
+    firstSeenToday: async (key) => !seen.has(key) && Boolean(seen.add(key)),
     isPaused: () => pausedFile.exists(),
     async setPaused(paused) {
       if (paused) await Bun.write(pausedFile, "1");
