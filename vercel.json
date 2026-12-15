@@ -6,8 +6,15 @@
       "maxDuration": 60
     },
     "api/tick.ts": {
-      "maxDuration": 120,
-      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+      "maxDuration": 300,
+      "experimentalTriggers": [
+        {
+          "type": "schedule/v1beta"
+        }
+      ]
+    },
+    "api/dashboard.ts": {
+      "maxDuration": 60
     }
   },
   "schedules": {

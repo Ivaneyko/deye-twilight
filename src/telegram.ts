@@ -33,6 +33,7 @@ export async function setWebhook(url: string): Promise<void> {
     body: JSON.stringify({
       commands: [
         { command: "status", description: "Батарея, світло і наступне відключення" },
+        { command: "dashboard", description: "Посилання на дашборд" },
         { command: "stop", description: "Поставити автоматику на паузу" },
         { command: "start", description: "Увімкнути автоматику" },
       ],

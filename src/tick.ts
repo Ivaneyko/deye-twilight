@@ -17,7 +17,7 @@ export interface TickResult {
   state: State;
   messages: string[];
   /** Що записати в інвертор; запис і повідомлення про нього робить run.ts. */
-  write: { table: TouSlot[]; summary: string } | null;
+  write: { table: TouSlot[]; summary: string; reason: string } | null;
 }
 
 /**
@@ -28,6 +28,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   const { paused = false, live = false } = options;
   const next: State = structuredClone(state);
   next.calibration = snap.calibration;
+  if (snap.settings) next.settings = { at: snap.now, value: snap.settings };
   const messages: string[] = [];
   const once = (key: string, text: string) => {
     if (next.alerts[key]) return;
@@ -47,6 +48,9 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
     }
     next.scheduleKey = scheduleKey;
   }
+
+  // Попередження (не прочитали інвертор, немає прогнозу) — те саме не частіше разу на годину.
+  for (const warning of snap.warnings) once(`warn:${warning}:${Math.floor(snap.now / 3600_000)}`, `⚠️ ${warning}`);
 
   const look = outlook(snap);
   if (snap.gridOn === false && look.notes.some((n) => n.includes("поза графіком"))) {
@@ -95,7 +99,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
     if (live) {
       // Перед першим записом запам'ятовуємо таблицю користувача, щоб /stop її повернув.
       next.manualTable ??= snap.settings!.slots;
-      write = { table, summary };
+      write = { table, summary, reason: reason.text };
     } else {
       next.table = table;
       messages.push(`🔋 ПРОБНИЙ РЕЖИМ — в інвертор нічого не записано.\nЗаписав би таку таблицю:\n${summary}`);

@@ -31,6 +31,18 @@ export interface Snapshot {
 
 export interface Cache {
   calibration?: Calibration | null;
+  settings?: { at: number; value: InverterSettings } | null;
+}
+
+/** Скільки бот і дашборд можуть брати налаштування з кешу замість запиту до інвертора. */
+const SETTINGS_FRESH_MS = 30 * 60_000;
+
+export interface SnapshotOptions {
+  /**
+   * false — брати налаштування з кешу, якщо вони свіжі. Запуск за розкладом читає
+   * завжди (йому потрібна правда перед записом), бот і дашборд — з кешу.
+   */
+  readSettings?: boolean;
 }
 
 /** Профіль споживання й частка сонця з власної історії станції (раз на добу). */
@@ -46,7 +58,7 @@ async function loadCalibration(deye: Deye, today: string, warnings: string[]): P
   return calibrate(samples, past, today);
 }
 
-export async function snapshot(cache: Cache = {}): Promise<Snapshot> {
+export async function snapshot(cache: Cache = {}, { readSettings = true }: SnapshotOptions = {}): Promise<Snapshot> {
   const now = Math.floor(Date.now() / (5 * MINUTE)) * 5 * MINUTE;
   const today = kyivDate(now);
   const warnings: string[] = [];
@@ -60,10 +72,12 @@ export async function snapshot(cache: Cache = {}): Promise<Snapshot> {
   const [current, calibration, settings, schedule, potential] = await Promise.all([
     deye.now(),
     calibrationTask,
-    deye.settings().catch((e: Error) => {
-      warnings.push(`Не вдалося прочитати налаштування інвертора: ${e.message}`);
-      return null;
-    }),
+    !readSettings && cache.settings && Date.now() - cache.settings.at < SETTINGS_FRESH_MS
+      ? Promise.resolve(cache.settings.value)
+      : deye.settings().catch((e: Error) => {
+          warnings.push(`Не вдалося прочитати налаштування інвертора: ${e.message}`);
+          return null;
+        }),
     fetchSchedule(config.outageGroup, today),
     fetchSolarForecast().catch((e: Error) => {
       warnings.push(`Без прогнозу сонця (${e.message}), рахую, що його не буде`);

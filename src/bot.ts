@@ -1,20 +1,25 @@
 import { config } from "./config.ts";
 import { applyTable, type Apply } from "./control.ts";
-import { outlook, planFor, type Cache, type Snapshot } from "./engine.ts";
+import { dashboardToken, LINK_DAYS } from "./dashboard/auth.ts";
+import { outlook, planFor, type Cache, type Snapshot, type SnapshotOptions } from "./engine.ts";
 import { clock, pct, range } from "./format.ts";
 import type { State, Store } from "./state.ts";
 import { formatTable } from "./tou.ts";
 
 const HELP =
   "Команди:\n/status — батарея, світло і наступне відключення\n" +
+  "/dashboard — посилання на дашборд\n" +
   "/stop — поставити автоматику на паузу\n/start — увімкнути автоматику";
 
 export interface BotDeps {
   store: Store;
-  snapshot: (cache: Cache) => Promise<Snapshot>;
+  snapshot: (cache: Cache, options?: SnapshotOptions) => Promise<Snapshot>;
   /** Запис таблиці в інвертор (для /stop у живому режимі). */
   apply?: Apply;
   live?: boolean;
+  /** Публічна адреса застосунку, напр. https://deye-twilight.vercel.app */
+  baseUrl?: string;
+  now?: () => number;
 }
 
 const DAY = 24 * 3600_000;
@@ -106,9 +111,15 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
       : "Пробний режим: в інвертор нічого не пише.";
     return `${wasPaused ? "▶️ Автоматику увімкнено." : "Автоматика працює."} ${mode}\n\n${HELP}`;
   }
+  if (command === "/dashboard") {
+    if (!deps.baseUrl) return "Адреса дашборду невідома.";
+    const now = (deps.now ?? Date.now)();
+    const url = `${deps.baseUrl}/api/dashboard?t=${dashboardToken(now + LINK_DAYS * DAY)}`;
+    return `📊 Дашборд (посилання діє ${LINK_DAYS} днів, не пересилай стороннім):\n${url}`;
+  }
   if (command === "/status") {
     const [state, paused] = await Promise.all([store.load(), store.isPaused()]);
-    const snap = await deps.snapshot(state);
+    const snap = await deps.snapshot(state, { readSettings: false });
     return statusText(snap, paused, state, live);
   }
   return HELP;

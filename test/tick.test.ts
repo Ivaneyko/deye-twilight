@@ -79,3 +79,17 @@ test("наживо: Time of Use вимкнено — попередження, �
   expect(r.write).toBeNull();
   expect(r.messages.some((m) => m.includes("Time of Use"))).toBe(true);
 });
+
+test("однакове попередження — не частіше разу на годину", () => {
+  const warn = { warnings: ["Не вдалося прочитати налаштування інвертора: x"] };
+  const first = tick(snap(warn), emptyState());
+  expect(first.messages.filter((m) => m.includes("налаштування")).length).toBe(1);
+  const again = tick(snap({ ...warn, now: now + 15 * 60_000 }), first.state);
+  expect(again.messages.some((m) => m.includes("налаштування"))).toBe(false);
+});
+
+test("прочитані налаштування зберігаються для бота й дашборду", () => {
+  const r = tick(snap({ settings: settings(60) }), emptyState());
+  expect(r.state.settings?.value.minSoc).toBe(25);
+  expect(r.state.settings?.at).toBe(now);
+});

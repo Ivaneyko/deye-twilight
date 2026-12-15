@@ -1,4 +1,5 @@
 import type { Calibration } from "./calibration.ts";
+import type { InverterSettings } from "./deye.ts";
 import type { TouSlot } from "./planner.ts";
 
 export interface State {
@@ -8,21 +9,35 @@ export interface State {
   manualTable: TouSlot[] | null;
   /** Час кожного запису в інвертор за останні 31 день. */
   writes: number[];
+  /** Журнал рішень автоматики для дашборду (останні 40). */
+  log: LogEntry[];
   scheduleKey: string | null;
   /** Ключ сповіщення -> коли надіслано, щоб не повторювати. */
   alerts: Record<string, number>;
+  /** Останні прочитані налаштування інвертора, щоб бот і дашборд не смикали інвертор. */
+  settings: { at: number; value: InverterSettings } | null;
   /** Калібрування за власною історією (раз на добу). */
   calibration: Calibration | null;
   lastError: { message: string; at: number } | null;
 }
 
+export interface LogEntry {
+  at: number;
+  kind: "write" | "fail" | "retry";
+  text: string;
+}
+
+export const LOG_LIMIT = 40;
+
 export const emptyState = (): State => ({
   table: null,
   manualTable: null,
   writes: [],
+  log: [],
   scheduleKey: null,
   alerts: {},
   calibration: null,
+  settings: null,
   lastError: null,
 });
 

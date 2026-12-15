@@ -20,7 +20,9 @@ export async function POST(request: Request): Promise<Response> {
 
   const reply = telegram();
   try {
-    await reply(await handleCommand(message.text, { store: defaultStore(), snapshot }));
+    // Публічна адреса продакшну (системна змінна Vercel), інакше — адреса запиту.
+    const host = process.env.VERCEL_PROJECT_PRODUCTION_URL ?? new URL(request.url).host;
+    await reply(await handleCommand(message.text, { store: defaultStore(), snapshot, baseUrl: `https://${host}` }));
   } catch (e) {
     await reply(`⚠️ Не вдалося виконати команду: ${(e as Error).message}`).catch(() => {});
   }

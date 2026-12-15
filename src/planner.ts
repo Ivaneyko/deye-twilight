@@ -63,6 +63,8 @@ export interface Plan {
   planned: OutageForecast[];
   windows: GridWindow[];
   goals: Goal[];
+  /** Очікуваний заряд (%) на кожен крок за планом — для графіка. */
+  trajectory: { ts: number; soc: number }[];
   /** Скільки треба мати в момент ts, щоб пережити все далі з урахуванням дозаряду. */
   neededSocAt: (ts: number) => number;
 }
@@ -114,6 +116,7 @@ export function makePlan(input: PlanInput): Plan {
     const forecasts: OutageForecast[] = [];
     const windows: GridWindow[] = [];
     const goals: Goal[] = [];
+    const trajectory: { ts: number; soc: number }[] = [];
     let kwh = toKwh(input.soc);
 
     for (let i = 0; i < steps.length; ) {
@@ -134,6 +137,7 @@ export function makePlan(input: PlanInput): Plan {
         };
         for (; i < end; i++) {
           goals.push({ ts: steps[i]!.ts, soc: null });
+          trajectory.push({ ts: steps[i]!.ts, soc: toSoc(kwh) });
           const next = kwh + passiveDelta(steps[i]!);
           if (next < minKwh - 1e-6 && passiveDelta(steps[i]!) < 0) f.emptyAt ??= steps[i]!.ts;
           // Нижче мінімуму не розряджаємо, але й не "додаємо" заряд, якщо він уже нижчий.
@@ -170,6 +174,7 @@ export function makePlan(input: PlanInput): Plan {
           goal = Math.max(minKwh, toKwh(slot.soc));
         }
         goals.push({ ts: s.ts, soc: toSoc(goal) });
+        trajectory.push({ ts: s.ts, soc: toSoc(kwh) });
 
         if (delta >= 0) kwh = Math.min(b.capacityKwh, kwh + delta);
         else if (kwh > goal) kwh = Math.max(goal, kwh + delta);
@@ -183,7 +188,8 @@ export function makePlan(input: PlanInput): Plan {
       }
       windows.push(w);
     }
-    return { forecasts, windows, goals };
+    trajectory.push({ ts: until, soc: toSoc(kwh) });
+    return { forecasts, windows, goals, trajectory };
   };
 
   const planned = simulate("planned");
@@ -192,6 +198,7 @@ export function makePlan(input: PlanInput): Plan {
     planned: planned.forecasts,
     windows: planned.windows,
     goals: planned.goals,
+    trajectory: planned.trajectory,
     neededSocAt: (ts) => toSoc(needed[Math.max(0, Math.min(steps.length, Math.ceil((ts - now) / STEP)))] ?? minKwh),
   };
 }

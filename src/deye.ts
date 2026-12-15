@@ -164,7 +164,8 @@ export class Deye {
 
   /**
    * Запитує налаштування в самого інвертора (команда читання, нічого не змінює).
-   * Відповідь приходить асинхронно, зазвичай за кілька секунд.
+   * Відповідь приходить асинхронно, зазвичай за кілька секунд, але стік виконує
+   * команди по черзі, тож якщо черга зайнята — чекаємо до ~45 с.
    */
   async settings(): Promise<InverterSettings> {
     const { orderId } = await post<{ orderId: number }>(
@@ -173,7 +174,7 @@ export class Deye {
       this.token,
     );
     let lastError: unknown;
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < 15; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 3000));
       try {
         const d = await post<{
