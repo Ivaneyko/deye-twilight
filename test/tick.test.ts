@@ -16,7 +16,7 @@ const snap = (over: Partial<Snapshot> = {}): Snapshot => ({
     ],
     outages: [outage],
     knownUntil: kyivToEpoch("2026-12-17"),
-    longestRecentHours: 4,
+    recentSequences: [],
   },
   load: () => 0.5, solar: () => 0, solarFactorToday: 0, calibration: null, warnings: [],
   ...over,

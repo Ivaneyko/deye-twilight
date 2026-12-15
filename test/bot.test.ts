@@ -28,7 +28,7 @@ const snap = (): Snapshot => ({
     days: [{ date: "2026-12-15", updatedAt: null, outages: [outage] }],
     outages: [outage],
     knownUntil: kyivToEpoch("2026-12-16"),
-    longestRecentHours: 4,
+    recentSequences: [],
   },
   load: () => 0.5, solar: () => 0, solarFactorToday: 0, calibration: null, warnings: [],
 });

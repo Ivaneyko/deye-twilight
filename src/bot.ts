@@ -45,7 +45,7 @@ export function statusText(snap: Snapshot, paused: boolean, state: State, live: 
       const more = plan.planned.slice(1);
       const known = more.filter((f) => !isForecast(f.start)).length;
       if (known) lines.push(`і ще ${known} за графіком`);
-      if (more.length > known) lines.push(`Графіка далі немає: готуюся до відключення до ${look.assumedHours} год`);
+      if (more.length > known) lines.push(`Графіка далі немає: готуюся до відключень: ${look.assumedLabel}`);
     }
     const charge = plan.windows.find((w) => w.chargeStart !== null);
     if (charge) lines.push(`Заряд від мережі: ${range(charge.chargeStart!, charge.chargeEnd!)} до ${pct(charge.targetSoc)}`);

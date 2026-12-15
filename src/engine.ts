@@ -1,14 +1,14 @@
 import { calibrate, HISTORY_DAYS, profileForecast, todaySolarFactor, type Calibration } from "./calibration.ts";
 import { config } from "./config.ts";
 import { Deye, type InverterSettings } from "./deye.ts";
-import { fetchSchedule, mergeIntervals, type Interval, type OutageSchedule } from "./outages.ts";
-import { makePlan, type Plan } from "./planner.ts";
+import { fetchSchedule, mergeIntervals, type Interval, type OutageSchedule, type Sequence } from "./outages.ts";
+import { makePlan, type Plan, type PlanInput } from "./planner.ts";
 import { addDays, HOUR, kyivDate, kyivToEpoch, MINUTE } from "./time.ts";
 import { fetchPastSolarForecasts, fetchSolarForecast, type PowerForecast } from "./weather.ts";
 
 const DAY = 24 * HOUR;
-/** Якщо архів графіків недоступний. */
-const DEFAULT_OUTAGE_HOURS = 4;
+/** Якщо архів графіків недоступний: одне відключення на 4 год. */
+const DEFAULT_SEQUENCE: Sequence = { source: 0, parts: [{ offset: 0, duration: 4 * HOUR }] };
 
 export interface Snapshot {
   now: number;
@@ -105,8 +105,8 @@ export interface Outlook {
   until: number;
   /** З цього моменту відключення — можливе, а не з графіка. */
   forecastFrom: number | null;
-  /** На яку тривалість можливого відключення готуємося, годин. */
-  assumedHours: number;
+  /** До якої послідовності готуємося, людською мовою. */
+  assumedLabel: string;
   notes: string[];
 }
 
@@ -132,36 +132,70 @@ export function outlook(snap: Snapshot): Outlook {
     notes.push("Світла немає поза графіком. План рахує, що воно є, тож не покладайся на нього.");
   }
 
-  const hours = schedule.longestRecentHours ?? DEFAULT_OUTAGE_HOURS;
   const from = Math.max(now, schedule.knownUntil);
   // Якщо відоме відключення триває до кінця графіка, можливе — його продовження.
   const touching = outages.find((o) => o.end >= schedule.knownUntil && o.start < schedule.knownUntil);
-  const assumed = { start: from, end: Math.max(from, (touching?.start ?? from) + hours * HOUR) };
-  if (schedule.knownUntil <= now) notes.push("Графіка на сьогодні немає: тримаю заряд на можливе відключення.");
+  const anchor = touching?.start ?? from;
+  if (schedule.knownUntil <= now) notes.push("Графіка на сьогодні немає: тримаю заряд на можливі відключення.");
+
+  // Приміряємо кожну недавню послідовність на невідому частину й беремо ту,
+  // що вимагає найбільшого заряду на її початок (з урахуванням дозаряду між
+  // відключеннями). За рівних — довшу загалом.
+  const candidates = schedule.recentSequences.length ? schedule.recentSequences : [DEFAULT_SEQUENCE];
+  let best: { sequence: Sequence; outages: Interval[]; until: number; need: number; total: number } | null = null;
+  for (const sequence of candidates) {
+    const assumed = sequence.parts
+      .map((p) => ({ start: Math.max(from, anchor + p.offset), end: anchor + p.offset + p.duration }))
+      .filter((o) => o.end > o.start);
+    const all = mergeIntervals([...outages, ...assumed]);
+    const until = Math.max(from + DAY, ...assumed.map((o) => o.end + HOUR));
+    const need = makePlan({ ...planInput(snap, all, until), currentSlots: null }).neededSocAt(from);
+    const total = sequence.parts.reduce((sum, p) => sum + p.duration, 0);
+    const better = !best || need > best.need + 1e-6 || (Math.abs(need - best.need) <= 1e-6 && total > best.total);
+    if (better) best = { sequence, outages: all, until, need, total };
+  }
+
   return {
-    outages: mergeIntervals(assumed.end > assumed.start ? [...outages, assumed] : outages),
-    until: from + DAY,
+    outages: best!.outages,
+    until: best!.until,
     forecastFrom: from,
-    assumedHours: hours,
+    assumedLabel: describeSequence(best!.sequence),
     notes,
   };
+}
+
+const hoursText = (ms: number) => `${Number((ms / HOUR).toFixed(1))} год`.replace(".", ",");
+
+/** "3,5 год, світло 1 год, 4 год (як 14.12)". */
+export function describeSequence(sequence: Sequence): string {
+  const parts = sequence.parts.map((p, i) => {
+    const prev = sequence.parts[i - 1];
+    const gap = prev ? `світло ${hoursText(p.offset - prev.offset - prev.duration)}, ` : "";
+    return gap + hoursText(p.duration);
+  });
+  const date = sequence.source ? ` (як ${kyivDate(sequence.source).slice(5).split("-").reverse().join(".")})` : "";
+  return parts.join(", ") + date;
 }
 
 /** Нижче цього рівня план не опускає батарею. */
 export const floorSoc = (snap: Snapshot) =>
   Math.max(snap.settings?.minSoc ?? config.battery.minSoc, config.battery.emergencySoc ?? 0);
 
-export function planFor(snap: Snapshot, look: Outlook = outlook(snap)): Plan {
+function planInput(snap: Snapshot, outages: Interval[], until: number): PlanInput {
   const floor = floorSoc(snap);
-  return makePlan({
+  return {
     now: snap.now,
-    until: look.until,
+    until,
     soc: snap.soc,
-    outages: look.outages,
+    outages,
     load: (ts) => snap.load(ts) * config.loadMargin + config.idleKw,
     solar: snap.solar,
     battery: { ...config.battery, minSoc: snap.settings?.minSoc ?? config.battery.minSoc },
     reserve: () => floor,
     currentSlots: snap.settings?.touOn ? snap.settings.slots : null,
-  });
+  };
+}
+
+export function planFor(snap: Snapshot, look: Outlook = outlook(snap)): Plan {
+  return makePlan(planInput(snap, look.outages, look.until));
 }

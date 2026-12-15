@@ -90,7 +90,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
       `${formatTable(table)}\nПричина: ${reason.text}\nЗараз ${pct(snap.soc)}.` +
       (forecast ? `\n\nВідключення:\n${forecast}` : "") +
       (look.forecastFrom !== null && plan.planned.some((f) => f.start >= look.forecastFrom!)
-        ? `\n(можливе — графіка ще немає, готуюся до відключення до ${look.assumedHours} год одразу після відомого графіка)`
+        ? `\n(можливе — графіка ще немає, готуюся до відключень одразу після відомого графіка: ${look.assumedLabel})`
         : "");
     if (live) {
       // Перед першим записом запам'ятовуємо таблицю користувача, щоб /stop її повернув.

@@ -1,19 +1,22 @@
 import { expect, test } from "bun:test";
-import { outlook, type Snapshot } from "../src/engine.ts";
+import { describeSequence, outlook, type Snapshot } from "../src/engine.ts";
+import type { Sequence } from "../src/outages.ts";
 import { kyivTime, kyivToEpoch } from "../src/time.ts";
 
 const at = (date: string, h: number, m = 0) => kyivToEpoch(date, h * 60 + m);
+const H = 3600_000;
+const single = (hours: number): Sequence => ({ source: 0, parts: [{ offset: 0, duration: hours * H }] });
 const today = [
   { start: at("2026-12-15", 6), end: at("2026-12-15", 9, 30) },
   { start: at("2026-12-15", 12, 30), end: at("2026-12-15", 15) },
 ];
-const snap = (over: Partial<Snapshot> = {}, outages = today): Snapshot => ({
+const snap = (over: Partial<Snapshot> = {}, outages = today, sequences = [single(4.5)]): Snapshot => ({
   now: at("2026-12-15", 16), soc: 60, loadKwNow: 0.5, solarKwNow: 0, gridOn: true, stale: false, settings: null,
   schedule: {
     days: [{ date: "2026-12-15", updatedAt: null, outages }],
     outages,
     knownUntil: at("2026-12-16", 0),
-    longestRecentHours: 4.5,
+    recentSequences: sequences,
   },
   load: () => 0.5, solar: () => 0, solarFactorToday: 0, calibration: null, warnings: [],
   ...over,
@@ -34,7 +37,7 @@ test("відоме відключення до 24:00 може тривати д�
 });
 
 test("графіка взагалі немає: можливе відключення починається зараз", () => {
-  const s = snap({ schedule: { days: [], outages: [], knownUntil: at("2026-12-15", 0), longestRecentHours: 3 } });
+  const s = snap({ schedule: { days: [], outages: [], knownUntil: at("2026-12-15", 0), recentSequences: [single(3)] } });
   const look = outlook(s);
   expect(look.outages).toEqual([{ start: s.now, end: s.now + 3 * 3600_000 }]);
   expect(look.notes[0]).toContain("Графіка на сьогодні немає");
@@ -44,4 +47,20 @@ test("світло дали раніше: поточне відключення 
   const look = outlook(snap({ now: at("2026-12-15", 13), gridOn: true }));
   expect(look.outages.some((o) => o.start === today[1]!.start)).toBe(false);
   expect(look.notes[0]).toContain("світло є");
+});
+
+test("з кількох послідовностей готується до найважчої, а не до найдовшої", () => {
+  // 5 год підряд проти 4 год, світло 1 год, 4 год: друга важча, хоч кожне коротше.
+  const double: Sequence = { source: at("2026-12-09", 8), parts: [
+    { offset: 0, duration: 4 * H },
+    { offset: 5 * H, duration: 4 * H },
+  ] };
+  const look = outlook(snap({}, today, [single(5), double]));
+  const possible = look.outages.filter((o) => o.start >= look.forecastFrom!).map(fmt);
+  expect(possible).toEqual(["00:00–04:00", "05:00–09:00"]);
+  expect(look.assumedLabel).toBe("4 год, світло 1 год, 4 год (як 09.12)");
+});
+
+test("опис послідовності", () => {
+  expect(describeSequence(single(3.5))).toBe("3,5 год");
 });

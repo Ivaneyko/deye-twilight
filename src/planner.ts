@@ -63,6 +63,8 @@ export interface Plan {
   planned: OutageForecast[];
   windows: GridWindow[];
   goals: Goal[];
+  /** Скільки треба мати в момент ts, щоб пережити все далі з урахуванням дозаряду. */
+  neededSocAt: (ts: number) => number;
 }
 
 /**
@@ -190,5 +192,6 @@ export function makePlan(input: PlanInput): Plan {
     planned: planned.forecasts,
     windows: planned.windows,
     goals: planned.goals,
+    neededSocAt: (ts) => toSoc(needed[Math.max(0, Math.min(steps.length, Math.ceil((ts - now) / STEP)))] ?? minKwh),
   };
 }

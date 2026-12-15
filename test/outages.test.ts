@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { buildSchedule, extractArchive, extractHtmls, longestRecentOutage, parseDay } from "../src/outages.ts";
+import { buildSchedule, extractArchive, extractHtmls, parseDay, recentSequences } from "../src/outages.ts";
 import { kyivTime, kyivToEpoch } from "../src/time.ts";
 
 const html = (date: string, line: string, asOf = "22:51 14.12.2026") =>
@@ -52,7 +52,7 @@ test("приймає обидва формати відповіді API", () => 
   expect(() => extractHtmls({ error: 1 })).toThrow();
 });
 
-test("найдовше відключення з архіву: остання версія дня, склеєне через північ", () => {
+test("послідовності з архіву: остання версія дня, через північ склеєні", () => {
   const archive = [
     html("10.12.2026", "Група 2.2. Електроенергії немає з 08:00 до 16:00.", "10:00 09.12.2026"), // замінена пізнішою
     html("10.12.2026", "Група 2.2. Електроенергії немає з 08:00 до 10:00, з 21:00 до 24:00.", "18:00 09.12.2026"),
@@ -60,8 +60,13 @@ test("найдовше відключення з архіву: остання в
     html("01.10.2026", "Група 2.2. Електроенергії немає з 00:00 до 12:00."), // надто давно
     "<div>старий формат</div>",
   ];
-  expect(longestRecentOutage(archive, "2.2", "2026-12-15")).toBe(5);
-  expect(longestRecentOutage([], "2.2", "2026-12-15")).toBeNull();
+  const H = 3600_000;
+  const seqs = recentSequences(archive, "2.2", "2026-12-15");
+  expect(seqs.map((s) => s.parts.map((p) => [p.offset / H, p.duration / H]))).toEqual([
+    [[0, 2], [13, 5]], // 08:00–10:00, далі 21:00–02:00
+    [[0, 5]],
+  ]);
+  expect(recentSequences([], "2.2", "2026-12-15")).toEqual([]);
 });
 
 test("архів: лише свіжі графіки", () => {

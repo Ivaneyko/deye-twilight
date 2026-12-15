@@ -18,8 +18,8 @@ export interface OutageSchedule {
   outages: Interval[];
   /** До цього моменту графік відомий. */
   knownUntil: number;
-  /** Найдовше заплановане відключення черги за останні тижні, годин (з архіву обленерго). */
-  longestRecentHours: number | null;
+  /** Послідовності відключень черги за останні тижні (з архіву обленерго). */
+  recentSequences: Sequence[];
 }
 
 /** Скільки днів архіву брати для оцінки тривалості відключень. */
@@ -59,11 +59,19 @@ export function parseDay(html: string, group: string): DaySchedule | null {
 const sortableUpdate = (value: string | null) =>
   value?.replace(/(\d+):(\d+) (\d+)\.(\d+)\.(\d+)/, "$5-$4-$3 $1:$2") ?? "";
 
+/** Послідовність відключень відносно початку першого (мс). */
+export interface Sequence {
+  /** Коли почалося перше відключення — для пояснення людині. */
+  source: number;
+  parts: { offset: number; duration: number }[];
+}
+
 /**
- * Найдовше відключення в останніх версіях графіків за останні дні.
- * Відключення через північ склеюються, тож 20:00–02:00 рахується як 6 год.
+ * Усі послідовності з архіву за останні дні: від кожного відключення — воно
+ * й ті, що почалися протягом наступної доби, з тими самими перервами.
+ * Беремо останню версію графіка кожного дня; через північ склеюємо.
  */
-export function longestRecentOutage(htmls: string[], group: string, today: string): number | null {
+export function recentSequences(htmls: string[], group: string, today: string): Sequence[] {
   const from = addDays(today, -HISTORY_DAYS);
   const latest = new Map<string, DaySchedule>();
   for (const html of htmls) {
@@ -78,8 +86,19 @@ export function longestRecentOutage(htmls: string[], group: string, today: strin
     if (!prev || sortableUpdate(day.updatedAt) >= sortableUpdate(prev.updatedAt)) latest.set(day.date, day);
   }
   const merged = mergeIntervals([...latest.values()].flatMap((d) => d.outages));
-  if (!merged.length) return null;
-  return Math.max(...merged.map((o) => (o.end - o.start) / 3600_000));
+  const seen = new Set<string>();
+  const sequences: Sequence[] = [];
+  merged.forEach((first, i) => {
+    const parts = merged
+      .slice(i)
+      .filter((o) => o.start < first.start + 24 * 3600_000)
+      .map((o) => ({ offset: o.start - first.start, duration: o.end - o.start }));
+    const key = JSON.stringify(parts);
+    if (seen.has(key)) return;
+    seen.add(key);
+    sequences.push({ source: first.start, parts });
+  });
+  return sequences;
 }
 
 export function mergeIntervals(list: Interval[]): Interval[] {
@@ -114,7 +133,7 @@ export function buildSchedule(
     days,
     outages: mergeIntervals(days.flatMap((d) => d.outages)),
     knownUntil: kyivToEpoch(knownDate),
-    longestRecentHours: longestRecentOutage([...archive, ...htmls], group, today),
+    recentSequences: recentSequences([...archive, ...htmls], group, today),
   };
 }
 

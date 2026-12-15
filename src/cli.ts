@@ -79,7 +79,7 @@ async function plan(opts: { soc?: string; load?: string }) {
 
   const result = planFor(snap, look);
   const label = (start: number) =>
-    look.forecastFrom !== null && start >= look.forecastFrom ? "  (можливе: графіка ще немає)" : "";
+    look.forecastFrom !== null && start >= look.forecastFrom ? `  (можливе: ${look.assumedLabel})` : "";
   const show = (title: string, list: OutageForecast[]) => {
     console.log(`\n${title}`);
     if (!list.length) console.log("  відключень попереду немає");
