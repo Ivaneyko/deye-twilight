@@ -6,7 +6,8 @@ const battery = {
   capacityKwh: 10,
   chargeKw: 2,
   minSoc: 20,
-  emergencySoc: 20,
+  emergencySoc: null,
+  fallbackEmergencySoc: 20,
   chargeEfficiency: 1,
   dischargeEfficiency: 1,
 };
@@ -19,6 +20,7 @@ const run = (over: Partial<PlanInput>) =>
     load: () => 1,
     solar: () => 0,
     battery,
+    reserve: () => 20,
     currentSlots: [{ time: "00:00", soc: 20, gridCharge: false }],
     ...over,
   });
@@ -58,7 +60,7 @@ test("не бере з мережі те, що дасть сонце до від
 });
 
 test("тримає аварійний запас навіть без відключень", () => {
-  const p = run({ outages: [], battery: { ...battery, emergencySoc: 60 } });
+  const p = run({ outages: [], reserve: () => 60 });
   expect(p.windows[0]!.targetSoc).toBeCloseTo(60);
   expect(p.windows[0]!.gridKwh).toBeCloseTo(3);
 });
@@ -68,12 +70,19 @@ test("відключення вже триває", () => {
   expect(p.planned[0]!.socEnd).toBeCloseTo(30);
 });
 
-test("поки світло є, батарея розряджається до цілі, а не тримає заряд", () => {
+test("поки світло є, батарея тримає рівень, а не розряджається в будинок", () => {
   const p = run({ soc: 90 });
-  // 90% мінус 3 год по 10% = 60% (ціль), далі тримається.
-  expect(p.planned[0]!.socStart).toBeCloseTo(60);
+  expect(p.planned[0]!.socStart).toBeCloseTo(90);
   expect(p.windows[0]!.gridKwh).toBeCloseTo(0);
+  // Поточні налаштування (20%) розряджали б: 90 - 4 год по 10% = 50.
   expect(p.current![0]!.socStart).toBeCloseTo(50);
+});
+
+test("звільняє місце під сонце, яке інакше нікуди подіти", () => {
+  // Повна батарея, відключень немає, 2 год сонця з надлишком 3 кВт = 6 кВт·год.
+  const p = run({ soc: 100, outages: [], solar: (ts) => (ts >= 2 * HOUR && ts < 4 * HOUR ? 4 : 0) });
+  const before = p.goals.find((g) => g.ts === HOUR)!.soc!;
+  expect(before).toBeCloseTo(40); // 100% мінус 60% під сонце
 });
 
 test("поточний режим заряджає лише у своє вікно", () => {

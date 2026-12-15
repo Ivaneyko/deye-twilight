@@ -49,7 +49,21 @@ function env(name: string): string {
   return value;
 }
 
-async function post<T>(path: string, body: unknown, token?: string): Promise<T> {
+/** Ліміт запитів Deye та зайнятий інвертор: варто зачекати й повторити. */
+const RETRYABLE = new Set(["1001001", "2104004"]);
+
+async function post<T>(path: string, body: unknown, token?: string, attempt = 1): Promise<T> {
+  try {
+    return await postOnce<T>(path, body, token);
+  } catch (e) {
+    const code = (e as { code?: string }).code;
+    if (attempt >= 4 || !code || !RETRYABLE.has(code)) throw e;
+    await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+    return post<T>(path, body, token, attempt + 1);
+  }
+}
+
+async function postOnce<T>(path: string, body: unknown, token?: string): Promise<T> {
   const res = await fetch(BASE + path, {
     method: "POST",
     headers: {
@@ -61,9 +75,12 @@ async function post<T>(path: string, body: unknown, token?: string): Promise<T> 
   });
   // Query містить appId, тому в помилку його не пишемо.
   const name = path.split("?")[0];
+  if (res.status === 429) throw Object.assign(new Error(`Deye ${name}: HTTP 429`), { code: "1001001" });
   if (!res.ok) throw new Error(`Deye ${name}: HTTP ${res.status}`);
   const data = (await res.json()) as { success?: boolean; code?: string; msg?: string };
-  if (!data.success) throw new Error(`Deye ${name}: ${data.msg ?? "помилка"} (код ${data.code})`);
+  if (!data.success) {
+    throw Object.assign(new Error(`Deye ${name}: ${data.msg ?? "помилка"} (код ${data.code})`), { code: data.code });
+  }
   return data as T;
 }
 

@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { buildSchedule, extractHtmls, parseDay } from "../src/outages.ts";
+import { buildSchedule, extractArchive, extractHtmls, longestRecentOutage, parseDay } from "../src/outages.ts";
 import { kyivTime, kyivToEpoch } from "../src/time.ts";
 
-const html = (date: string, line: string) =>
-  `<div><p><b>Графік погодинних відключень на ${date}</b></p>\n<p><b>Інформація станом на 22:51 14.12.2026</b></p>\n<p>${line}</p></div>`;
+const html = (date: string, line: string, asOf = "22:51 14.12.2026") =>
+  `<div><p><b>Графік погодинних відключень на ${date}</b></p>\n<p><b>Інформація станом на ${asOf}</b></p>\n<p>${line}</p></div>`;
 
 test("розбирає інтервали черги за київським часом", () => {
   const d = parseDay(html("15.12.2026", "Група 2.2. Електроенергії немає з 06:00 до 09:30, з 12:30 до 15:00."), "2.2")!;
@@ -50,4 +50,24 @@ test("приймає обидва формати відповіді API", () => 
   expect(extractHtmls(menus)).toEqual(["a"]);
   expect(extractHtmls({ "hydra:member": menus })).toEqual(["a"]);
   expect(() => extractHtmls({ error: 1 })).toThrow();
+});
+
+test("найдовше відключення з архіву: остання версія дня, склеєне через північ", () => {
+  const archive = [
+    html("10.12.2026", "Група 2.2. Електроенергії немає з 08:00 до 16:00.", "10:00 09.12.2026"), // замінена пізнішою
+    html("10.12.2026", "Група 2.2. Електроенергії немає з 08:00 до 10:00, з 21:00 до 24:00.", "18:00 09.12.2026"),
+    html("11.12.2026", "Група 2.2. Електроенергії немає з 00:00 до 02:00.", "20:00 10.12.2026"),
+    html("01.10.2026", "Група 2.2. Електроенергії немає з 00:00 до 12:00."), // надто давно
+    "<div>старий формат</div>",
+  ];
+  expect(longestRecentOutage(archive, "2.2", "2026-12-15")).toBe(5);
+  expect(longestRecentOutage([], "2.2", "2026-12-15")).toBeNull();
+});
+
+test("архів: лише свіжі графіки", () => {
+  const body = { "hydra:member": [{ menuItems: [{ name: "Arhiv", children: [
+    { name: "Графік передано 22:10 14.12.2026", rawHtml: "new" },
+    { name: "Графік передано 19:07 23.07.2024", rawHtml: "old" },
+  ] }] }] };
+  expect(extractArchive(body, "2026-12-15")).toEqual(["new"]);
 });

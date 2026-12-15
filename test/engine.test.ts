@@ -1,0 +1,47 @@
+import { expect, test } from "bun:test";
+import { outlook, type Snapshot } from "../src/engine.ts";
+import { kyivTime, kyivToEpoch } from "../src/time.ts";
+
+const at = (date: string, h: number, m = 0) => kyivToEpoch(date, h * 60 + m);
+const today = [
+  { start: at("2026-12-15", 6), end: at("2026-12-15", 9, 30) },
+  { start: at("2026-12-15", 12, 30), end: at("2026-12-15", 15) },
+];
+const snap = (over: Partial<Snapshot> = {}, outages = today): Snapshot => ({
+  now: at("2026-12-15", 16), soc: 60, loadKwNow: 0.5, solarKwNow: 0, gridOn: true, stale: false, settings: null,
+  schedule: {
+    days: [{ date: "2026-12-15", updatedAt: null, outages }],
+    outages,
+    knownUntil: at("2026-12-16", 0),
+    longestRecentHours: 4.5,
+  },
+  load: () => 0.5, solar: () => 0, loadProfile: null, warnings: [],
+  ...over,
+});
+const fmt = (o: { start: number; end: number }) => `${kyivTime(o.start)}–${kyivTime(o.end)}`;
+
+test("графіка на завтра немає: можливе відключення одразу з 00:00 на 4,5 год", () => {
+  const look = outlook(snap());
+  expect(look.forecastFrom).toBe(at("2026-12-16", 0));
+  const possible = look.outages.filter((o) => o.start >= look.forecastFrom!);
+  expect(possible.map(fmt)).toEqual(["00:00–04:30"]);
+});
+
+test("відоме відключення до 24:00 може тривати далі, але загалом не довше за 4,5 год", () => {
+  const evening = [{ start: at("2026-12-15", 22), end: at("2026-12-16", 0) }];
+  const look = outlook(snap({}, evening));
+  expect(look.outages.map(fmt)).toEqual(["22:00–02:30"]);
+});
+
+test("графіка взагалі немає: можливе відключення починається зараз", () => {
+  const s = snap({ schedule: { days: [], outages: [], knownUntil: at("2026-12-15", 0), longestRecentHours: 3 } });
+  const look = outlook(s);
+  expect(look.outages).toEqual([{ start: s.now, end: s.now + 3 * 3600_000 }]);
+  expect(look.notes[0]).toContain("Графіка на сьогодні немає");
+});
+
+test("світло дали раніше: поточне відключення не чекаємо", () => {
+  const look = outlook(snap({ now: at("2026-12-15", 13), gridOn: true }));
+  expect(look.outages.some((o) => o.start === today[1]!.start)).toBe(false);
+  expect(look.notes[0]).toContain("світло є");
+});

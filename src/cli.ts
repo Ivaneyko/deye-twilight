@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { config } from "./config.ts";
 import { Deye } from "./deye.ts";
-import { effectiveOutages, fetchSolarSafe, planFor, snapshot, type Snapshot } from "./engine.ts";
+import { fetchSolarSafe, floorSoc, outlook, planFor, snapshot, type Snapshot } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import { fetchSchedule } from "./outages.ts";
 import type { OutageForecast } from "./planner.ts";
@@ -46,8 +46,8 @@ async function plan(opts: { soc?: string; load?: string }) {
   }
   if (snap.stale) console.log("⚠ Дані інвертора застарілі: можливо, роутер або стік без зв'язку");
   for (const w of snap.warnings) console.log(`⚠ ${w}`);
-  const { outages, note } = effectiveOutages(snap);
-  if (note) console.log(`⚠ ${note}`);
+  const look = outlook(snap);
+  for (const note of look.notes) console.log(`⚠ ${note}`);
 
   for (const d of [today, addDays(today, 1)]) {
     const from = kyivToEpoch(d);
@@ -61,17 +61,19 @@ async function plan(opts: { soc?: string; load?: string }) {
     );
   }
   if (schedule.knownUntil <= now) {
-    console.log(`\nГрафіка на сьогодні немає: тримай щонайменше ${config.battery.emergencySoc}%.`);
+    console.log(`\nГрафіка на сьогодні немає: тримай щонайменше ${pct(floorSoc(snap))}.`);
     return;
   }
 
-  const result = planFor(snap, outages);
+  const result = planFor(snap, look);
+  const label = (start: number) =>
+    look.forecastFrom !== null && start >= look.forecastFrom ? "  (можливе: графіка ще немає)" : "";
   const show = (title: string, list: OutageForecast[]) => {
     console.log(`\n${title}`);
     if (!list.length) console.log("  відключень попереду немає");
     for (const f of list) {
       const verdict = f.emptyAt ? `✗ вистачить лише до ${clock(f.emptyAt)}` : "✓ вистачить";
-      console.log(`  ${range(f.start, f.end)}  ${pct(f.socStart)} → ${pct(f.socEnd)}  ${verdict}`);
+      console.log(`  ${range(f.start, f.end)}  ${pct(f.socStart)} → ${pct(f.socEnd)}  ${verdict}${label(f.start)}`);
     }
   };
   if (settings && result.current) {
@@ -93,7 +95,7 @@ async function plan(opts: { soc?: string; load?: string }) {
         `${w.gridKwh.toFixed(1)} кВт·год ≈ ${(w.gridKwh * config.tariffUah).toFixed(0)} грн`,
     );
   }
-  const table = buildTable(desiredLevels(result.goals, now, config.battery.emergencySoc), now);
+  const table = buildTable(desiredLevels(result.goals, now, () => floorSoc(snap)), now);
   console.log(`\nТаблиця Time of Use під цей план (не записується):\n${formatTable(table)}`);
 }
 
@@ -153,7 +155,7 @@ try {
   else if (command === "telegram") await setupTelegram(positionals[1]);
   else if (command === "bot") {
     // Локальна перевірка команд бота: bun run bot /status
-    console.log(await handleCommand(positionals[1] ?? "", { store: defaultStore(), snapshot: () => snapshot() }));
+    console.log(await handleCommand(positionals[1] ?? "", { store: defaultStore(), snapshot }));
   }
   else if (command === "tick") await runTick(values.print ?? false);
   else if (command === "plan") await plan(values);

@@ -1,4 +1,4 @@
-import { effectiveOutages, planFor, type Snapshot } from "./engine.ts";
+import { outlook, planFor, type Cache, type Snapshot } from "./engine.ts";
 import { clock, pct, range } from "./format.ts";
 import type { TouSlot } from "./planner.ts";
 import type { Store } from "./state.ts";
@@ -10,7 +10,7 @@ const HELP =
 
 export interface BotDeps {
   store: Store;
-  snapshot: () => Promise<Snapshot>;
+  snapshot: (cache: Cache) => Promise<Snapshot>;
 }
 
 export function statusText(snap: Snapshot, paused: boolean, proposed: TouSlot[] | null): string {
@@ -21,22 +21,28 @@ export function statusText(snap: Snapshot, paused: boolean, proposed: TouSlot[] 
   ];
   if (snap.stale) lines.push("📡 Дані інвертора застарілі");
 
-  const { outages, note } = effectiveOutages(snap);
-  if (note) lines.push(`⚠️ ${note}`);
-  if (snap.schedule.knownUntil <= snap.now) {
-    lines.push("\nГрафіка на сьогодні немає.");
-  } else {
-    const plan = planFor(snap, outages);
+  const look = outlook(snap);
+  for (const note of look.notes) lines.push(`⚠️ ${note}`);
+  if (snap.schedule.knownUntil > snap.now) {
+    const plan = planFor(snap, look);
+    const isForecast = (start: number) => look.forecastFrom !== null && start >= look.forecastFrom;
     const next = plan.planned[0];
     if (!next) {
-      lines.push("\nДо кінця відомого графіка відключень немає.");
+      lines.push("\nВідключень попереду не видно.");
     } else {
       const verdict = next.emptyAt ? `✗ вистачить лише до ${clock(next.emptyAt)}` : "✓ вистачить";
       const title = next.start <= snap.now ? "Зараз відключення" : "Наступне відключення";
-      lines.push(`\n${title}: ${range(next.start, next.end)}`, `${pct(next.socStart)} → ${pct(next.socEnd)} ${verdict}`);
-      const more = plan.planned.length - 1;
-      if (more > 0) lines.push(`і ще ${more} до кінця графіка`);
+      lines.push(
+        `\n${title}: ${range(next.start, next.end)}${isForecast(next.start) ? " (можливе)" : ""}`,
+        `${pct(next.socStart)} → ${pct(next.socEnd)} ${verdict}`,
+      );
+      const more = plan.planned.slice(1);
+      const known = more.filter((f) => !isForecast(f.start)).length;
+      if (known) lines.push(`і ще ${known} за графіком`);
+      if (more.length > known) lines.push(`Графіка далі немає: готуюся до відключення до ${look.assumedHours} год`);
     }
+    const charge = plan.windows.find((w) => w.chargeStart !== null);
+    if (charge) lines.push(`Заряд від мережі: ${range(charge.chargeStart!, charge.chargeEnd!)} до ${pct(charge.targetSoc)}`);
   }
 
   if (snap.settings) {
@@ -69,7 +75,8 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
     return `${wasPaused ? "▶️ Автоматику увімкнено." : "Автоматика працює."} Пробний режим: в інвертор нічого не пише.\n\n${HELP}`;
   }
   if (command === "/status") {
-    const [snap, paused, state] = await Promise.all([deps.snapshot(), store.isPaused(), store.load()]);
+    const [state, paused] = await Promise.all([store.load(), store.isPaused()]);
+    const snap = await deps.snapshot(state);
     return statusText(snap, paused, state.table);
   }
   return HELP;

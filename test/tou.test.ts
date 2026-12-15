@@ -71,6 +71,6 @@ test("ігнорує відключення при порівнянні", () => 
 });
 
 test("за межами відомого графіка тримає аварійний запас", () => {
-  const levels = desiredLevels([{ ts: now, soc: 72 }, { ts: now + STEP, soc: null }], now, 60);
+  const levels = desiredLevels([{ ts: now, soc: 72 }, { ts: now + STEP, soc: null }], now, () => 60);
   expect(levels.slice(0, 3)).toEqual([75, null, 60]);
 });

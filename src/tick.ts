@@ -1,5 +1,5 @@
 import { config } from "./config.ts";
-import { effectiveOutages, planFor, type Snapshot } from "./engine.ts";
+import { floorSoc, outlook, planFor, type Snapshot } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import type { State } from "./state.ts";
 import { buildTable, desiredLevels, formatTable, updateReason } from "./tou.ts";
@@ -38,38 +38,43 @@ export function tick(
     next.scheduleKey = scheduleKey;
   }
 
-  const { outages, note } = effectiveOutages(snap);
-  if (note && snap.gridOn === false) once(`unscheduled:${Math.floor(snap.now / 3600_000)}`, `⚡ ${note}`);
-  if (snap.stale) once(`stale:${Math.floor(snap.now / 3600_000)}`, "📡 Дані інвертора застарілі: перевір інтернет або стік");
-
-  if (snap.schedule.knownUntil <= snap.now) {
-    once(`noschedule:${day(snap.now)}`, `📅 Графіка на сьогодні немає, тримаю ${config.battery.emergencySoc}%.`);
+  const look = outlook(snap);
+  if (snap.gridOn === false && look.notes.some((n) => n.includes("поза графіком"))) {
+    once(`unscheduled:${Math.floor(snap.now / 3600_000)}`, "⚡ Світла немає поза графіком.");
   }
-  const plan = planFor(snap, outages);
+  if (snap.stale) once(`stale:${Math.floor(snap.now / 3600_000)}`, "📡 Дані інвертора застарілі: перевір інтернет або стік");
+  if (snap.schedule.knownUntil <= snap.now) {
+    once(`noschedule:${day(snap.now)}`, `📅 Графіка на сьогодні немає: заряджаю лише до мінімуму ${pct(floorSoc(snap))}.`);
+  }
+  const plan = planFor(snap, look);
+  const label = (start: number) => (look.forecastFrom !== null && start >= look.forecastFrom ? " (можливе)" : "");
 
   for (const f of plan.planned) {
     if (f.emptyAt) {
       once(
         `short:${f.start}`,
-        `🔴 Не вистачить навіть із зарядом: відключення ${range(f.start, f.end)}, ` +
+        `🔴 Не вистачить навіть із зарядом: відключення ${range(f.start, f.end)}${label(f.start)}, ` +
           `батарея скінчиться о ${clock(f.emptyAt)}. Зменш споживання.`,
       );
     }
   }
 
   // На паузі сповіщення лишаються, а таблицю не чіпаємо.
-  const levels = desiredLevels(plan.goals, snap.now, config.battery.emergencySoc);
+  const levels = desiredLevels(plan.goals, snap.now, () => floorSoc(snap));
   const reason = paused ? null : updateReason(next.table, levels, snap.now);
   if (reason) {
     const table = buildTable(levels, snap.now);
     next.table = table;
     const forecast = plan.planned
-      .map((f) => `${range(f.start, f.end)}: ${pct(f.socStart)} → ${pct(f.socEnd)} ${f.emptyAt ? "✗" : "✓"}`)
+      .map((f) => `${range(f.start, f.end)}${label(f.start)}: ${pct(f.socStart)} → ${pct(f.socEnd)} ${f.emptyAt ? "✗" : "✓"}`)
       .join("\n");
     messages.push(
       `🔋 ПРОБНИЙ РЕЖИМ — в інвертор нічого не записано.\nЗаписав би таку таблицю:\n${formatTable(table)}\n` +
         `Причина: ${reason}\nЗараз ${pct(snap.soc)}.` +
-        (forecast ? `\n\nВідключення:\n${forecast}` : ""),
+        (forecast ? `\n\nВідключення:\n${forecast}` : "") +
+        (look.forecastFrom !== null && plan.planned.some((f) => f.start >= look.forecastFrom!)
+          ? `\n(можливе — графіка ще немає, готуюся до відключення до ${look.assumedHours} год одразу після відомого графіка)`
+          : ""),
     );
   }
 

@@ -11,13 +11,17 @@ export const quantize = (soc: number) => Math.min(100, Math.ceil((soc - 1e-6) / 
 /**
  * Бажаний рівень на кожен 5-хвилинний крок наступної доби.
  * null — відключення: тоді таблиця ні на що не впливає (перевірено за історією),
- * тож значення можна обрати будь-яке.
+ * тож значення можна обрати будь-яке. За межами плану — fallback.
  */
-export function desiredLevels(goals: Goal[], now: number, fallbackSoc: number): (number | null)[] {
+export function desiredLevels(
+  goals: Goal[],
+  now: number,
+  fallback: (ts: number) => number,
+): (number | null)[] {
   const byTs = new Map(goals.map((g) => [g.ts, g.soc]));
   return Array.from({ length: DAY_STEPS }, (_, i) => {
     const ts = now + i * STEP;
-    if (!byTs.has(ts)) return quantize(fallbackSoc); // поза відомим графіком
+    if (!byTs.has(ts)) return quantize(fallback(ts)); // поза відомим графіком
     const soc = byTs.get(ts)!;
     return soc === null ? null : quantize(soc);
   });

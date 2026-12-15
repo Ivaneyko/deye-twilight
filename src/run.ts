@@ -1,14 +1,23 @@
 import { snapshot } from "./engine.ts";
-import { defaultStore } from "./state.ts";
+import { defaultStore, type State, type Store } from "./state.ts";
 import type { Notify } from "./telegram.ts";
 import { errorMessage, tick } from "./tick.ts";
 
 /** Спільне для Vercel і локального запуску: стан, дані, крок, повідомлення. */
 export async function runOnce(notify: Notify): Promise<string[]> {
-  const store = defaultStore();
-  const [state, paused] = await Promise.all([store.load(), store.isPaused()]);
+  // Помилки налаштування (немає Redis тощо) теж мають дійти в Telegram.
+  let store: Store;
+  let state: State;
+  let paused: boolean;
   try {
-    const snap = await snapshot(state.loadProfile);
+    store = defaultStore();
+    [state, paused] = await Promise.all([store.load(), store.isPaused()]);
+  } catch (e) {
+    await notify(`⚠️ Автоматика не може запуститися: ${(e as Error).message}`).catch(() => {});
+    throw e;
+  }
+  try {
+    const snap = await snapshot(state);
     const result = tick(snap, state, paused);
     result.state.lastError = null;
     const messages = [...snap.warnings.map((w) => `⚠️ ${w}`), ...result.messages];

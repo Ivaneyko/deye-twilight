@@ -20,7 +20,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const reply = telegram();
   try {
-    await reply(await handleCommand(message.text, { store: defaultStore(), snapshot: () => snapshot() }));
+    await reply(await handleCommand(message.text, { store: defaultStore(), snapshot }));
   } catch (e) {
     await reply(`⚠️ Не вдалося виконати команду: ${(e as Error).message}`).catch(() => {});
   }

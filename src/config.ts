@@ -17,8 +17,11 @@ export const config = {
     chargeKw: num("CHARGE_KW", 1.87),
     /** Запасне значення: у звичайному режимі беремо battLow з інвертора. */
     minSoc: num("MIN_SOC", 25),
-    /** Поки є мережа, тримаємо щонайменше стільки на випадок аварійного відключення. */
-    emergencySoc: num("EMERGENCY_SOC", 60),
+    /**
+     * Необов'язковий постійний запас понад мінімум, поки світло є.
+     * За замовчуванням його немає: план заряджає рівно під відключення.
+     */
+    emergencySoc: process.env.EMERGENCY_SOC ? num("EMERGENCY_SOC", 0) : null,
     // Відкалібровано за історією 15.11–14.12.2026.
     chargeEfficiency: 0.855,
     dischargeEfficiency: 0.97,
