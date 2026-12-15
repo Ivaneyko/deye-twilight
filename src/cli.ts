@@ -1,0 +1,152 @@
+import { parseArgs } from "node:util";
+import { config } from "./config.ts";
+import { Deye } from "./deye.ts";
+import { effectiveOutages, fetchSolarSafe, planFor, snapshot, type Snapshot } from "./engine.ts";
+import { clock, day, pct, range } from "./format.ts";
+import { fetchSchedule } from "./outages.ts";
+import type { OutageForecast } from "./planner.ts";
+import { runOnce } from "./run.ts";
+import { recentChats, telegram } from "./telegram.ts";
+import { addDays, HOUR, kyivDate, kyivToEpoch, MINUTE } from "./time.ts";
+import { buildTable, desiredLevels, formatTable } from "./tou.ts";
+
+async function manualSnapshot(socArg: string | undefined, loadArg: string | undefined): Promise<Snapshot> {
+  const soc = Number(socArg);
+  const kw = Number(loadArg);
+  if (!(soc >= 0 && soc <= 100) || !(kw > 0)) {
+    throw new Error("Ручний режим: --soc 0..100 і --load <кВт>, обидва обов'язкові");
+  }
+  const now = Math.floor(Date.now() / (5 * MINUTE)) * 5 * MINUTE;
+  const warnings: string[] = [];
+  const [schedule, solar] = await Promise.all([
+    fetchSchedule(config.outageGroup, kyivDate(now)),
+    fetchSolarSafe(warnings),
+  ]);
+  console.log(`РУЧНІ ДАНІ, не з інвертора: заряд ${pct(soc)}, споживання ${kw} кВт`);
+  return {
+    now, soc, loadKwNow: null, solarKwNow: null, gridOn: null, stale: false, settings: null,
+    schedule, solar, load: () => kw, loadProfile: null, warnings,
+  };
+}
+
+async function plan(opts: { soc?: string; load?: string }) {
+  const manual = opts.soc !== undefined || opts.load !== undefined;
+  const snap = manual ? await manualSnapshot(opts.soc, opts.load) : await snapshot();
+  const { now, schedule, solar, settings } = snap;
+  const today = kyivDate(now);
+
+  if (!manual) {
+    const grid = snap.gridOn === null ? "невідомо" : snap.gridOn ? "є" : "НЕМАЄ";
+    console.log(
+      `Батарея ${pct(snap.soc)} · споживання ${snap.loadKwNow!.toFixed(2)} кВт · ` +
+        `сонце ${snap.solarKwNow!.toFixed(2)} кВт · мережа ${grid}`,
+    );
+  }
+  if (snap.stale) console.log("⚠ Дані інвертора застарілі: можливо, роутер або стік без зв'язку");
+  for (const w of snap.warnings) console.log(`⚠ ${w}`);
+  const { outages, note } = effectiveOutages(snap);
+  if (note) console.log(`⚠ ${note}`);
+
+  for (const d of [today, addDays(today, 1)]) {
+    const from = kyivToEpoch(d);
+    let kwh = 0;
+    for (let ts = from; ts < kyivToEpoch(addDays(d, 1)); ts += HOUR) kwh += solar(ts);
+    const s = schedule.days.find((x) => x.date === d);
+    const list = s?.outages.map((o) => `${clock(o.start)}–${clock(o.end, true)}`).join(", ");
+    console.log(
+      `\n${day(from)}: ${s ? `без світла ${list || "—"} (станом на ${s.updatedAt ?? "?"})` : "графік ще не опубліковано"}` +
+        `\n       сонце ≈ ${kwh.toFixed(1)} кВт·год`,
+    );
+  }
+  if (schedule.knownUntil <= now) {
+    console.log(`\nГрафіка на сьогодні немає: тримай щонайменше ${config.battery.emergencySoc}%.`);
+    return;
+  }
+
+  const result = planFor(snap, outages);
+  const show = (title: string, list: OutageForecast[]) => {
+    console.log(`\n${title}`);
+    if (!list.length) console.log("  відключень попереду немає");
+    for (const f of list) {
+      const verdict = f.emptyAt ? `✗ вистачить лише до ${clock(f.emptyAt)}` : "✓ вистачить";
+      console.log(`  ${range(f.start, f.end)}  ${pct(f.socStart)} → ${pct(f.socEnd)}  ${verdict}`);
+    }
+  };
+  if (settings && result.current) {
+    const slots = settings.slots.map((s) => `${s.time} ${s.soc}%${s.gridCharge ? "" : " без мережі"}`);
+    console.log(
+      `\nНалаштування інвертора: ${slots.join(", ")}; ` +
+        `заряд від мережі ${settings.gridChargeAmps} А; мінімум ${settings.minSoc}%`,
+    );
+    show("З цими налаштуваннями:", result.current);
+  }
+  show("За планом:", result.planned);
+
+  console.log("\nПлан заряду від мережі:");
+  const charging = result.windows.filter((w) => w.chargeStart !== null);
+  if (!charging.length) console.log("  заряджати не потрібно");
+  for (const w of charging) {
+    console.log(
+      `  ${range(w.chargeStart!, w.chargeEnd!)}  до ${pct(w.targetSoc)}, ` +
+        `${w.gridKwh.toFixed(1)} кВт·год ≈ ${(w.gridKwh * config.tariffUah).toFixed(0)} грн`,
+    );
+  }
+  const table = buildTable(desiredLevels(result.goals, now, config.battery.emergencySoc), now);
+  console.log(`\nТаблиця Time of Use під цей план (не записується):\n${formatTable(table)}`);
+}
+
+async function stats() {
+  const tomorrow = addDays(kyivDate(Date.now()), 1);
+  const days = await (await Deye.connect()).dailyEnergy(addDays(tomorrow, -30), tomorrow);
+  if (!days.length) throw new Error("Deye не повернув статистику");
+  const sum = (key: "consumptionKwh" | "purchaseKwh" | "generationKwh") =>
+    days.reduce((total, d) => total + d[key], 0);
+  console.table(
+    days.map((d) => ({
+      дата: d.date,
+      "спожито, кВт·год": d.consumptionKwh,
+      "з мережі, кВт·год": d.purchaseKwh,
+      "сонце, кВт·год": d.generationKwh,
+      "грн": Number((d.purchaseKwh * config.tariffUah).toFixed(2)),
+    })),
+  );
+  console.log(
+    `Разом за ${days.length} дн.: спожито ${sum("consumptionKwh").toFixed(1)}, ` +
+      `з мережі ${sum("purchaseKwh").toFixed(1)}, сонце ${sum("generationKwh").toFixed(1)} кВт·год, ` +
+      `${(sum("purchaseKwh") * config.tariffUah).toFixed(2)} грн`,
+  );
+}
+
+async function setupTelegram() {
+  const chats = await recentChats();
+  if (!chats.length) {
+    console.log("Боту ще ніхто не писав. Надішли йому /start у Telegram і запусти команду ще раз.");
+    return;
+  }
+  for (const c of chats) console.log(`TELEGRAM_CHAT_ID=${c.id}   # ${c.name}`);
+  console.log("\nДодай потрібний рядок у .env");
+}
+
+/** --print: показати повідомлення в терміналі замість Telegram. */
+async function runTick(print: boolean) {
+  const notify = print ? async (text: string) => console.log(`\n${text}`) : telegram();
+  const messages = await runOnce(notify);
+  console.log(`\nГотово: ${messages.length} повідомлень${print ? "" : " надіслано в Telegram"}.`);
+}
+
+try {
+  const { values, positionals } = parseArgs({
+    args: Bun.argv.slice(2),
+    allowPositionals: true,
+    options: { soc: { type: "string" }, load: { type: "string" }, print: { type: "boolean" } },
+  });
+  const command = positionals[0] ?? "plan";
+  if (command === "stats") await stats();
+  else if (command === "telegram") await setupTelegram();
+  else if (command === "tick") await runTick(values.print ?? false);
+  else if (command === "plan") await plan(values);
+  else throw new Error(`Невідома команда: ${command}`);
+} catch (e) {
+  console.error(`Помилка: ${(e as Error).message}`);
+  process.exit(1);
+}

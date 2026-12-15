@@ -1,0 +1,221 @@
+import { createHash } from "node:crypto";
+import { kyivHour } from "./time.ts";
+import type { TouSlot } from "./planner.ts";
+import type { PowerForecast } from "./weather.ts";
+
+/** Клієнт Deye Cloud. Навмисно лише читання: команд інвертору тут немає. */
+const BASE = "https://eu1-developer.deyecloud.com/v1.0";
+
+export interface StationNow {
+  soc: number;
+  loadKw: number;
+  solarKw: number;
+  /** За напругою на вході; null, якщо інвертор її не повідомив. */
+  gridOn: boolean | null;
+  updatedAt: number | null;
+}
+
+export interface InverterSettings {
+  slots: TouSlot[];
+  touOn: boolean;
+  minSoc: number;
+  gridChargeAmps: number;
+}
+
+export interface PowerSample {
+  ts: number;
+  loadKw: number;
+}
+
+export interface DayEnergy {
+  date: string;
+  consumptionKwh: number;
+  purchaseKwh: number;
+  generationKwh: number;
+}
+
+/** API повертає час то секундами, то рядком із числом, то ISO. */
+export function parseTimestamp(value: unknown): number | null {
+  if (value == null || value === "") return null;
+  const n = Number(value);
+  if (Number.isFinite(n)) return n < 1e11 ? n * 1000 : n;
+  const parsed = Date.parse(String(value));
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+function env(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`Не задано ${name}. Скопіюй .env.example у .env і заповни.`);
+  return value;
+}
+
+async function post<T>(path: string, body: unknown, token?: string): Promise<T> {
+  const res = await fetch(BASE + path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20_000),
+  });
+  // Query містить appId, тому в помилку його не пишемо.
+  const name = path.split("?")[0];
+  if (!res.ok) throw new Error(`Deye ${name}: HTTP ${res.status}`);
+  const data = (await res.json()) as { success?: boolean; code?: string; msg?: string };
+  if (!data.success) throw new Error(`Deye ${name}: ${data.msg ?? "помилка"} (код ${data.code})`);
+  return data as T;
+}
+
+interface HistoryItem {
+  timeStamp?: unknown;
+  consumptionPower?: number | null;
+  year?: number;
+  month?: number;
+  day?: number;
+  consumptionValue?: number | null;
+  purchaseValue?: number | null;
+  generationValue?: number | null;
+}
+
+export class Deye {
+  private constructor(
+    private readonly token: string,
+    private readonly stationId: number,
+    private readonly inverterSn: string,
+  ) {}
+
+  static async connect(): Promise<Deye> {
+    const auth = await post<{ accessToken: string }>(
+      `/account/token?appId=${encodeURIComponent(env("DEYE_APP_ID"))}`,
+      {
+        appSecret: env("DEYE_APP_SECRET"),
+        email: env("DEYE_EMAIL"),
+        password: createHash("sha256").update(env("DEYE_PASSWORD")).digest("hex"),
+      },
+    );
+    const token = auth.accessToken.replace(/^bearer\s+/i, "");
+
+    const { stationList = [] } = await post<{
+      stationList?: { id: number; name: string; deviceListItems?: { deviceSn: string }[] }[];
+    }>("/station/listWithDevice", { page: 1, size: 20, deviceType: "INVERTER" }, token);
+    const wanted = process.env.DEYE_STATION_ID;
+    const matches = wanted ? stationList.filter((s) => String(s.id) === wanted) : stationList;
+    const station = matches[0];
+    if (matches.length !== 1 || !station) {
+      const names = stationList.map((s) => `${s.id} (${s.name})`).join(", ") || "жодної";
+      throw new Error(`Потрібна рівно одна станція, знайдено: ${names}. Задай DEYE_STATION_ID.`);
+    }
+    const sn = station.deviceListItems?.[0]?.deviceSn;
+    if (!sn) throw new Error("На станції не знайдено інвертора");
+    return new Deye(token, station.id, sn);
+  }
+
+  async now(): Promise<StationNow> {
+    const station = post<{
+      batterySOC?: number | null;
+      consumptionPower?: number | null;
+      generationPower?: number | null;
+      lastUpdateTime?: unknown;
+    }>("/station/latest", { stationId: this.stationId }, this.token);
+    const device = post<{
+      deviceDataList?: { dataList?: { key: string; value: string }[] }[];
+    }>("/device/latest", { deviceList: [this.inverterSn] }, this.token);
+    const [d, { deviceDataList }] = await Promise.all([station, device]);
+    const voltage = deviceDataList?.[0]?.dataList?.find((x) => x.key === "GridVoltageL1L2")?.value;
+
+    if (d.batterySOC == null) throw new Error("Deye не повернув заряд батареї");
+    return {
+      soc: d.batterySOC,
+      loadKw: (d.consumptionPower ?? 0) / 1000,
+      solarKw: (d.generationPower ?? 0) / 1000,
+      gridOn: voltage == null ? null : Number(voltage) > 100,
+      updatedAt: parseTimestamp(d.lastUpdateTime),
+    };
+  }
+
+  /**
+   * Запитує налаштування в самого інвертора (команда читання, нічого не змінює).
+   * Відповідь приходить асинхронно, зазвичай за кілька секунд.
+   */
+  async settings(): Promise<InverterSettings> {
+    const { orderId } = await post<{ orderId: number }>(
+      "/strategy/dynamicControl/read",
+      { deviceSn: this.inverterSn },
+      this.token,
+    );
+    let lastError: unknown;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      try {
+        const d = await post<{
+          timeUseSettingItems?: { time: string; soc: number; enableGridCharge: boolean }[] | null;
+          touAction?: string;
+          gridChargeAction?: string;
+          gridChargeAmpere?: number;
+          battLow?: number;
+        }>("/strategy/dynamicControl/readResult", { orderId }, this.token);
+        if (!d.timeUseSettingItems?.length || d.battLow == null) continue;
+        return {
+          slots: d.timeUseSettingItems.map((s) => ({
+            time: s.time,
+            soc: s.soc,
+            gridCharge: s.enableGridCharge && d.gridChargeAction === "on",
+          })),
+          touOn: d.touAction === "on",
+          minSoc: d.battLow,
+          gridChargeAmps: d.gridChargeAmpere ?? 0,
+        };
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw lastError ?? new Error("Інвертор не відповів на запит налаштувань");
+  }
+
+  private async history(granularity: 1 | 2, startAt: string, endAt: string) {
+    const { stationDataItems } = await post<{ stationDataItems?: HistoryItem[] }>(
+      "/station/history",
+      { stationId: this.stationId, granularity, startAt, endAt },
+      this.token,
+    );
+    return stationDataItems ?? [];
+  }
+
+  async loadSamples(dates: string[]): Promise<PowerSample[]> {
+    const days = await Promise.all(dates.map((d) => this.history(1, d, d)));
+    return days.flat().flatMap((item) => {
+      const ts = parseTimestamp(item.timeStamp);
+      if (ts == null || item.consumptionPower == null) return [];
+      return [{ ts, loadKw: item.consumptionPower / 1000 }];
+    });
+  }
+
+  /** endDate не включно, максимум 31 день. */
+  async dailyEnergy(startDate: string, endDate: string): Promise<DayEnergy[]> {
+    const pad = (n = 0) => String(n).padStart(2, "0");
+    return (await this.history(2, startDate, endDate)).map((i) => ({
+      date: `${i.year}-${pad(i.month)}-${pad(i.day)}`,
+      consumptionKwh: i.consumptionValue ?? 0,
+      purchaseKwh: i.purchaseValue ?? 0,
+      generationKwh: i.generationValue ?? 0,
+    }));
+  }
+}
+
+/** Середнє споживання (кВт) для кожної години доби за київським часом. */
+export function hourlyLoadProfile(samples: PowerSample[]): number[] {
+  if (samples.length === 0) throw new Error("Немає історії споживання для прогнозу");
+  const mean = (list: number[]) => list.reduce((a, b) => a + b, 0) / list.length;
+  const overall = mean(samples.map((s) => s.loadKw));
+  const byHour = Map.groupBy(samples, (s) => kyivHour(s.ts));
+  return Array.from({ length: 24 }, (_, hour) => {
+    const list = byHour.get(hour);
+    return list ? mean(list.map((s) => s.loadKw)) : overall;
+  });
+}
+
+export const profileForecast =
+  (profile: number[]): PowerForecast =>
+  (ts) =>
+    profile[kyivHour(ts)]!;

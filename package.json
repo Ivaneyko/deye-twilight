@@ -1,0 +1,20 @@
+{
+  "name": "deye-twilight",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "plan": "bun src/cli.ts plan",
+    "stats": "bun src/cli.ts stats",
+    "tick": "bun src/cli.ts tick",
+    "telegram": "bun src/cli.ts telegram",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "@vercel/schedules": "^0.0.4"
+  }
+}

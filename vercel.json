@@ -1,0 +1,17 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "bunVersion": "1.x",
+  "functions": {
+    "api/tick.ts": {
+      "maxDuration": 120,
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  },
+  "schedules": {
+    "tick": {
+      "schedule": "*/15 * * * *",
+      "timezone": "Europe/Kyiv",
+      "function": "api/tick"
+    }
+  }
+}
