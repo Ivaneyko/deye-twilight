@@ -1,7 +1,8 @@
+import { config } from "./config.ts";
+import { applyTable, type Apply } from "./control.ts";
 import { outlook, planFor, type Cache, type Snapshot } from "./engine.ts";
 import { clock, pct, range } from "./format.ts";
-import type { TouSlot } from "./planner.ts";
-import type { Store } from "./state.ts";
+import type { State, Store } from "./state.ts";
 import { formatTable } from "./tou.ts";
 
 const HELP =
@@ -11,9 +12,14 @@ const HELP =
 export interface BotDeps {
   store: Store;
   snapshot: (cache: Cache) => Promise<Snapshot>;
+  /** Запис таблиці в інвертор (для /stop у живому режимі). */
+  apply?: Apply;
+  live?: boolean;
 }
 
-export function statusText(snap: Snapshot, paused: boolean, proposed: TouSlot[] | null): string {
+const DAY = 24 * 3600_000;
+
+export function statusText(snap: Snapshot, paused: boolean, state: State, live: boolean): string {
   const grid = snap.gridOn === null ? "світло: невідомо" : snap.gridOn ? "світло є" : "⚡ світла НЕМАЄ";
   const lines = [
     `🔋 ${pct(snap.soc)} · ${grid}`,
@@ -48,10 +54,17 @@ export function statusText(snap: Snapshot, paused: boolean, proposed: TouSlot[] 
   if (snap.settings) {
     lines.push(`\nВ інверторі зараз:\n${formatTable(snap.settings.slots)}`);
   }
-  if (proposed && !paused) lines.push(`\nАвтоматика пропонує:\n${formatTable(proposed)}`);
-  lines.push(
-    `\nАвтоматика: ${paused ? "⏸ на паузі (/start, щоб увімкнути)" : "увімкнена, пробний режим — в інвертор не пише"}`,
-  );
+  if (!live && state.table && !paused) lines.push(`\nАвтоматика пропонує:\n${formatTable(state.table)}`);
+  const mode = paused
+    ? "⏸ на паузі (/start, щоб увімкнути)"
+    : live
+      ? "увімкнена, керує інвертором"
+      : "увімкнена, пробний режим — в інвертор не пише";
+  lines.push(`\nАвтоматика: ${mode}`);
+  if (live) {
+    const today = state.writes.filter((ts) => snap.now - ts < DAY).length;
+    lines.push(`Записів в інвертор: ${today} за добу, ${state.writes.length} за 31 день`);
+  }
   return lines.join("\n");
 }
 
@@ -59,25 +72,44 @@ export function statusText(snap: Snapshot, paused: boolean, proposed: TouSlot[] 
 export async function handleCommand(text: string, deps: BotDeps): Promise<string> {
   const command = text.trim().split(/[\s@]/)[0]?.toLowerCase();
   const { store } = deps;
+  const live = deps.live ?? config.live;
 
   if (command === "/stop") {
     if (await store.isPaused()) return "Автоматика вже на паузі.";
+    // Спершу пауза: навіть якщо повернути таблицю не вийде, автоматика більше нічого не запише.
     await store.setPaused(true);
-    return (
-      "⏸ Автоматику поставлено на паузу: таблицю в інверторі вона більше не змінюватиме.\n" +
-      "Сповіщення про графік і відключення приходитимуть далі.\n" +
-      "Зараз пробний режим, тож в інверторі нічого не змінювалося. /start — увімкнути знову."
-    );
+    const lines = [
+      "⏸ Автоматику поставлено на паузу: таблицю в інверторі вона більше не змінюватиме.",
+      "Сповіщення про графік і відключення приходитимуть далі.",
+    ];
+    const state = await store.load();
+    if (!live) {
+      lines.push("Пробний режим, тож в інверторі нічого не змінювалося.");
+    } else if (!state.manualTable) {
+      lines.push("Автоматика ще нічого не записувала, тож в інверторі твоя таблиця.");
+    } else {
+      const result = await (deps.apply ?? applyTable)(state.manualTable);
+      lines.push(
+        result.ok
+          ? `Повернув твою таблицю:\n${formatTable(state.manualTable)}`
+          : `⚠️ Не вдалося повернути твою таблицю (${result.problem}). Постав її вручну:\n${formatTable(state.manualTable)}`,
+      );
+    }
+    lines.push("/start — увімкнути знову.");
+    return lines.join("\n");
   }
   if (command === "/start") {
     const wasPaused = await store.isPaused();
     await store.setPaused(false);
-    return `${wasPaused ? "▶️ Автоматику увімкнено." : "Автоматика працює."} Пробний режим: в інвертор нічого не пише.\n\n${HELP}`;
+    const mode = live
+      ? "Керує інвертором: таблиця оновиться в найближчому запуску (до 15 хв)."
+      : "Пробний режим: в інвертор нічого не пише.";
+    return `${wasPaused ? "▶️ Автоматику увімкнено." : "Автоматика працює."} ${mode}\n\n${HELP}`;
   }
   if (command === "/status") {
     const [state, paused] = await Promise.all([store.load(), store.isPaused()]);
     const snap = await deps.snapshot(state);
-    return statusText(snap, paused, state.table);
+    return statusText(snap, paused, state, live);
   }
   return HELP;
 }

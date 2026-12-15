@@ -1,21 +1,31 @@
 import { config } from "./config.ts";
 import { floorSoc, outlook, planFor, type Snapshot } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
+import type { TouSlot } from "./planner.ts";
 import type { State } from "./state.ts";
 import { buildTable, desiredLevels, formatTable, updateReason } from "./tou.ts";
 
 const DAY = 24 * 3600_000;
 
+export interface TickOptions {
+  paused?: boolean;
+  /** Писати в інвертор (інакше пробний режим). */
+  live?: boolean;
+}
+
+export interface TickResult {
+  state: State;
+  messages: string[];
+  /** Що записати в інвертор; запис і повідомлення про нього робить run.ts. */
+  write: { table: TouSlot[]; summary: string } | null;
+}
+
 /**
- * Один крок автоматики: план -> таблиця Time of Use -> повідомлення.
+ * Один крок автоматики: план -> таблиця Time of Use -> рішення й повідомлення.
  * Чиста функція над знімком і станом, щоб її можна було тестувати.
- * Пробний режим: таблицю лише пропонуємо, в інвертор нічого не пишемо.
  */
-export function tick(
-  snap: Snapshot,
-  state: State,
-  paused = false,
-): { state: State; messages: string[] } {
+export function tick(snap: Snapshot, state: State, options: TickOptions = {}): TickResult {
+  const { paused = false, live = false } = options;
   const next: State = structuredClone(state);
   next.loadProfile = snap.loadProfile;
   const messages: string[] = [];
@@ -61,27 +71,42 @@ export function tick(
 
   // На паузі сповіщення лишаються, а таблицю не чіпаємо.
   const levels = desiredLevels(plan.goals, snap.now, () => floorSoc(snap));
-  const reason = paused ? null : updateReason(next.table, levels, snap.now);
-  if (reason) {
+  // Наживо порівнюємо з тим, що справді стоїть в інверторі.
+  const current = live ? (snap.settings?.slots ?? null) : next.table;
+  let write: TickResult["write"] = null;
+  const canCompare = !live || snap.settings !== null;
+  const reason = paused || !canCompare ? null : updateReason(current, levels, snap.now);
+  const lastWrite = next.writes.at(-1) ?? 0;
+  const tooSoon = live && reason?.kind !== "unsafe" && snap.now - lastWrite < config.minWriteGapMs;
+
+  if (live && snap.settings && !snap.settings.touOn) {
+    once(`touoff:${day(snap.now)}`, "⚠️ Time of Use в інверторі вимкнено: автоматика нічого не записує.");
+  } else if (reason && !tooSoon) {
     const table = buildTable(levels, snap.now);
-    next.table = table;
     const forecast = plan.planned
       .map((f) => `${range(f.start, f.end)}${label(f.start)}: ${pct(f.socStart)} → ${pct(f.socEnd)} ${f.emptyAt ? "✗" : "✓"}`)
       .join("\n");
-    messages.push(
-      `🔋 ПРОБНИЙ РЕЖИМ — в інвертор нічого не записано.\nЗаписав би таку таблицю:\n${formatTable(table)}\n` +
-        `Причина: ${reason}\nЗараз ${pct(snap.soc)}.` +
-        (forecast ? `\n\nВідключення:\n${forecast}` : "") +
-        (look.forecastFrom !== null && plan.planned.some((f) => f.start >= look.forecastFrom!)
-          ? `\n(можливе — графіка ще немає, готуюся до відключення до ${look.assumedHours} год одразу після відомого графіка)`
-          : ""),
-    );
+    const summary =
+      `${formatTable(table)}\nПричина: ${reason.text}\nЗараз ${pct(snap.soc)}.` +
+      (forecast ? `\n\nВідключення:\n${forecast}` : "") +
+      (look.forecastFrom !== null && plan.planned.some((f) => f.start >= look.forecastFrom!)
+        ? `\n(можливе — графіка ще немає, готуюся до відключення до ${look.assumedHours} год одразу після відомого графіка)`
+        : "");
+    if (live) {
+      // Перед першим записом запам'ятовуємо таблицю користувача, щоб /stop її повернув.
+      next.manualTable ??= snap.settings!.slots;
+      write = { table, summary };
+    } else {
+      next.table = table;
+      messages.push(`🔋 ПРОБНИЙ РЕЖИМ — в інвертор нічого не записано.\nЗаписав би таку таблицю:\n${summary}`);
+    }
   }
 
+  next.writes = next.writes.filter((ts) => snap.now - ts < 31 * DAY);
   for (const [key, at] of Object.entries(next.alerts)) {
     if (snap.now - at > 3 * DAY) delete next.alerts[key];
   }
-  return { state: next, messages };
+  return { state: next, messages, write };
 }
 
 /** Помилки повідомляємо не частіше ніж раз на годину, якщо текст той самий. */

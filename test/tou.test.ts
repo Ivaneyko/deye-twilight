@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { slotAt, type TouSlot } from "../src/planner.ts";
 import { kyivToEpoch, MINUTE } from "../src/time.ts";
-import { buildTable, desiredLevels, quantize, SLOTS, updateReason } from "../src/tou.ts";
+import { buildTable, desiredLevels, quantize, sameTable, SLOTS, updateReason, validateTable } from "../src/tou.ts";
 
 const now = kyivToEpoch("2026-12-15", 23 * 60 + 30); // 23:30
 const STEP = 5 * MINUTE;
@@ -54,15 +54,16 @@ test("цикл через північ: останній проміжок діє
 test("коли переписувати таблицю", () => {
   const levels = day([0, 120, 90]);
   const table = buildTable(levels, now);
-  expect(updateReason(null, levels, now)).toBe("таблиці ще немає");
+  expect(updateReason(null, levels, now)?.kind).toBe("initial");
   expect(updateReason(table, levels, now)).toBeNull();
   // Через 15 хв той самий план — без змін.
   expect(updateReason(table, levels.slice(3).concat([60, 60, 60]), now + 15 * MINUTE)).toBeNull();
   // Потрібно більше — одразу.
-  expect(updateReason(table, day([0, 120, 95]), now)).toContain("потрібно 95%");
+  expect(updateReason(table, day([0, 120, 95]), now)).toMatchObject({ kind: "unsafe" });
+  expect(updateReason(table, day([0, 120, 95]), now)!.text).toContain("потрібно 95%");
   // Трохи менше — ні; сильно менше понад годину — так.
   expect(updateReason(table, day([0, 120, 85]), now)).toBeNull();
-  expect(updateReason(table, day([0, 120, 60]), now)).toContain("зайвого заряду");
+  expect(updateReason(table, day([0, 120, 60]), now)?.kind).toBe("waste");
 });
 
 test("ігнорує відключення при порівнянні", () => {
@@ -73,4 +74,22 @@ test("ігнорує відключення при порівнянні", () => 
 test("за межами відомого графіка тримає аварійний запас", () => {
   const levels = desiredLevels([{ ts: now, soc: 72 }, { ts: now + STEP, soc: null }], now, () => 60);
   expect(levels.slice(0, 3)).toEqual([75, null, 60]);
+});
+
+test("перевірка таблиці перед записом", () => {
+  const table = buildTable(day(), now);
+  expect(() => validateTable(table, 25)).not.toThrow();
+  expect(() => validateTable(table.slice(1), 25)).toThrow("проміжків");
+  expect(() => validateTable(table.map((s) => ({ ...s, soc: 20 })), 25)).toThrow("поза межами");
+  expect(() => validateTable(table.map((s, i) => (i ? s : { ...s, time: "01:03" })), 25)).toThrow("час");
+  expect(sameTable(table, table.toReversed())).toBe(true);
+  expect(sameTable(table, table.map((s) => ({ ...s, soc: 65 })))).toBe(false);
+});
+
+test("край доби, що збігається з «зараз», не викликає переписування", () => {
+  // Зараз потрібно 40%, а за 23,5 год — 45%: таблиця може тримати лише одне.
+  const levels = day([0, 60, 40], [1380, 1440, 45]);
+  const table = buildTable(levels, now);
+  const later = day([0, 45, 40], [1365, 1440, 45]);
+  expect(updateReason(table, later, now + 15 * MINUTE)).toBeNull();
 });

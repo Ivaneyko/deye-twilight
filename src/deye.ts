@@ -15,8 +15,17 @@ export interface StationNow {
   updatedAt: number | null;
 }
 
+/** Поля проміжку Time of Use, які ми не змінюємо, а переносимо як є. */
+export interface SlotTemplate {
+  power: number;
+  voltage: number;
+  enableGeneration: boolean;
+  enableSell: boolean;
+}
+
 export interface InverterSettings {
   slots: TouSlot[];
+  template: SlotTemplate;
   touOn: boolean;
   minSoc: number;
   gridChargeAmps: number;
@@ -166,14 +175,23 @@ export class Deye {
       await new Promise((resolve) => setTimeout(resolve, 3000));
       try {
         const d = await post<{
-          timeUseSettingItems?: { time: string; soc: number; enableGridCharge: boolean }[] | null;
+          timeUseSettingItems?:
+            | ({ time: string; soc: number; enableGridCharge: boolean } & Partial<SlotTemplate>)[]
+            | null;
           touAction?: string;
           gridChargeAction?: string;
           gridChargeAmpere?: number;
           battLow?: number;
         }>("/strategy/dynamicControl/readResult", { orderId }, this.token);
         if (!d.timeUseSettingItems?.length || d.battLow == null) continue;
+        const first = d.timeUseSettingItems[0]!;
         return {
+          template: {
+            power: first.power ?? 8000,
+            voltage: first.voltage ?? 49,
+            enableGeneration: first.enableGeneration ?? false,
+            enableSell: first.enableSell ?? false,
+          },
           slots: d.timeUseSettingItems.map((s) => ({
             time: s.time,
             soc: s.soc,
@@ -188,6 +206,39 @@ export class Deye {
       }
     }
     throw lastError ?? new Error("Інвертор не відповів на запит налаштувань");
+  }
+
+  /**
+   * Записує таблицю Time of Use і чекає, поки інвертор виконає команду.
+   * Змінює лише час, рівень і заряд від мережі; решту полів бере з шаблону.
+   */
+  async writeTou(slots: TouSlot[], template: SlotTemplate): Promise<void> {
+    const { orderId } = await post<{ orderId: number }>(
+      "/order/sys/tou/update",
+      {
+        deviceSn: this.inverterSn,
+        timeUseSettingItems: slots.map((s) => ({
+          ...template,
+          time: s.time,
+          soc: s.soc,
+          enableGridCharge: s.gridCharge,
+        })),
+      },
+      this.token,
+    );
+    for (let attempt = 0; attempt < 15; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+      const res = await fetch(`${BASE}/order/${orderId}`, {
+        headers: { Authorization: `Bearer ${this.token}` },
+        signal: AbortSignal.timeout(15_000),
+      });
+      const order = (await res.json()) as { status?: number; error?: string | null };
+      if (order.status === 666) return;
+      if (order.status === 400 || order.status === 500) {
+        throw new Error(`інвертор відхилив команду (${order.error ?? `статус ${order.status}`})`);
+      }
+    }
+    throw new Error("інвертор не підтвердив команду за 45 с");
   }
 
   private async history(granularity: 1 | 2, startAt: string, endAt: string) {

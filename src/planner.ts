@@ -74,9 +74,10 @@ export interface Plan {
  * батареї, доки вона не опуститься до рівня, заданого в Time of Use. Нижче нього
  * батарея заряджається від мережі, а на ньому — тримається.
  *
- * Політика плану: тариф єдиний, тому розряджати батарею, поки світло є, немає сенсу —
- * ці кВт·год однаково докупимо з мережі, ще й з втратами ~15%. Тож батарея тримає
- * свій рівень і лише звільняє місце під сонце, яке інакше нікуди було б подіти.
+ * Політика плану: поки світло є, батарея тримає рівень, потрібний для наступних
+ * відключень, а будинок живиться від мережі. Те, що понад цей рівень (наприклад,
+ * від сонця), іде в будинок — це не доведеться купувати. Нижче рівня батарею в
+ * будинок не розряджаємо: ці кВт·год довелося б докупити з втратами ~15%.
  */
 export function makePlan(input: PlanInput): Plan {
   const { battery: b, now, until } = input;
@@ -153,17 +154,13 @@ export function makePlan(input: PlanInput): Plan {
       };
       // Сонце, яке ще прийде в цьому вікні, з мережі не беремо.
       let solarAhead = 0;
-      // Рівень, з яким прийшли у вікно (кратний 5% донизу, як у таблиці інвертора).
-      const hold = toKwh(Math.floor(toSoc(kwh) / 5 + 1e-9) * 5);
       for (let j = i; j < end; j++) solarAhead += Math.max(0, passiveDelta(steps[j]!));
       for (; i < end; i++) {
         const s = steps[i]!;
         const delta = passiveDelta(s);
         solarAhead -= Math.max(0, delta);
 
-        // Тримаємо рівень, але лишаємо місце під сонце.
-        const keep = Math.min(hold, b.capacityKwh - solarAhead);
-        let goal = Math.max(target - solarAhead, reserveKwh(s.ts), keep);
+        let goal = Math.max(target - solarAhead, reserveKwh(s.ts));
         let charging = true;
         if (mode === "current") {
           const slot = slotAt(input.currentSlots!, s.ts);

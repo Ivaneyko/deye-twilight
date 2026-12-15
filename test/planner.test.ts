@@ -70,19 +70,20 @@ test("відключення вже триває", () => {
   expect(p.planned[0]!.socEnd).toBeCloseTo(30);
 });
 
-test("поки світло є, батарея тримає рівень, а не розряджається в будинок", () => {
+test("поки світло є, зайве понад план іде в будинок, далі рівень тримається", () => {
+  // Відключення 4 год по 1 кВт потребує 20% + 40% = 60%.
   const p = run({ soc: 90 });
-  expect(p.planned[0]!.socStart).toBeCloseTo(90);
+  expect(p.planned[0]!.socStart).toBeCloseTo(60);
   expect(p.windows[0]!.gridKwh).toBeCloseTo(0);
-  // Поточні налаштування (20%) розряджали б: 90 - 4 год по 10% = 50.
+  // Поточні налаштування (20%) розряджали б далі: 90 - 4 год по 10% = 50.
   expect(p.current![0]!.socStart).toBeCloseTo(50);
 });
 
-test("звільняє місце під сонце, яке інакше нікуди подіти", () => {
-  // Повна батарея, відключень немає, 2 год сонця з надлишком 3 кВт = 6 кВт·год.
-  const p = run({ soc: 100, outages: [], solar: (ts) => (ts >= 2 * HOUR && ts < 4 * HOUR ? 4 : 0) });
-  const before = p.goals.find((g) => g.ts === HOUR)!.soc!;
-  expect(before).toBeCloseTo(40); // 100% мінус 60% під сонце
+test("рівень, якого чекає сонце, з мережі не набирає", () => {
+  // Відключення о 4:00 потребує 60%; 2 год сонця з надлишком 1 кВт дадуть 20%.
+  const p = run({ soc: 20, solar: (ts) => (ts >= 2 * HOUR && ts < 4 * HOUR ? 2 : 0) });
+  expect(p.windows[0]!.gridKwh).toBeCloseTo(2);
+  expect(p.planned[0]!.socStart).toBeCloseTo(60);
 });
 
 test("поточний режим заряджає лише у своє вікно", () => {

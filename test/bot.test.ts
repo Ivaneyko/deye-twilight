@@ -20,7 +20,10 @@ const now = kyivToEpoch("2026-12-15", 10 * 60);
 const outage = { start: kyivToEpoch("2026-12-15", 12 * 60 + 30), end: kyivToEpoch("2026-12-15", 15 * 60) };
 const snap = (): Snapshot => ({
   now, soc: 58, loadKwNow: 0.5, solarKwNow: 0.3, gridOn: true, stale: false,
-  settings: { slots: [{ time: "01:00", soc: 60, gridCharge: true }], touOn: true, minSoc: 25, gridChargeAmps: 35 },
+  settings: {
+    slots: [{ time: "01:00", soc: 60, gridCharge: true }], touOn: true, minSoc: 25, gridChargeAmps: 35,
+    template: { power: 8000, voltage: 49, enableGeneration: false, enableSell: false },
+  },
   schedule: {
     days: [{ date: "2026-12-15", updatedAt: null, outages: [outage] }],
     outages: [outage],
@@ -32,7 +35,7 @@ const snap = (): Snapshot => ({
 
 test("/stop і /start перемикають паузу", async () => {
   const store = memoryStore();
-  const deps = { store, snapshot: async () => snap() };
+  const deps = { store, snapshot: async () => snap(), live: false };
   expect(await handleCommand("/stop", deps)).toContain("на паузу");
   expect(await store.isPaused()).toBe(true);
   expect(await handleCommand("/stop", deps)).toContain("вже на паузі");
@@ -41,7 +44,7 @@ test("/stop і /start перемикають паузу", async () => {
 });
 
 test("/status показує батарею, наступне відключення і стан автоматики", async () => {
-  const text = await handleCommand("/status@deye_twilight_bot", { store: memoryStore(), snapshot: async () => snap() });
+  const text = await handleCommand("/status@deye_twilight_bot", { store: memoryStore(), snapshot: async () => snap(), live: false });
   expect(text).toContain("58%");
   expect(text).toContain("12:30–15:00");
   expect(text).toContain("✓ вистачить");
@@ -49,11 +52,11 @@ test("/status показує батарею, наступне відключен
 });
 
 test("невідомий текст — підказка", async () => {
-  expect(await handleCommand("привіт", { store: memoryStore(), snapshot: async () => snap() })).toContain("/status");
+  expect(await handleCommand("привіт", { store: memoryStore(), snapshot: async () => snap(), live: false })).toContain("/status");
 });
 
 test("на паузі таблицю не пропонує, а сповіщення лишаються", () => {
-  const { messages, state } = tick(snap(), emptyState(), true);
+  const { messages, state } = tick(snap(), emptyState(), { paused: true });
   expect(messages.some((m) => m.includes("ПРОБНИЙ"))).toBe(false);
   expect(messages.some((m) => m.includes("Графік"))).toBe(true);
   expect(state.table).toBeNull();
@@ -61,6 +64,31 @@ test("на паузі таблицю не пропонує, а сповіщен�
 
 test("відключення, що вже триває, так і називає", async () => {
   const during = { ...snap(), now: kyivToEpoch("2026-12-15", 13 * 60), gridOn: false };
-  const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => during });
+  const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => during, live: false });
   expect(text).toContain("Зараз відключення: 15.12 12:30–15:00");
+});
+
+test("/stop наживо повертає таблицю, що стояла до автоматики", async () => {
+  const store = memoryStore();
+  const manual = [{ time: "17:00", soc: 100, gridCharge: true }];
+  await store.save({ ...emptyState(), manualTable: manual });
+  const written: unknown[] = [];
+  const text = await handleCommand("/stop", {
+    store, snapshot: async () => snap(), live: true,
+    apply: async (slots) => (written.push(slots), { ok: true }),
+  });
+  expect(await store.isPaused()).toBe(true);
+  expect(written).toEqual([manual]);
+  expect(text).toContain("Повернув твою таблицю");
+});
+
+test("/stop наживо: якщо повернути не вийшло, пауза однаково стоїть", async () => {
+  const store = memoryStore();
+  await store.save({ ...emptyState(), manualTable: [{ time: "17:00", soc: 100, gridCharge: true }] });
+  const text = await handleCommand("/stop", {
+    store, snapshot: async () => snap(), live: true,
+    apply: async () => ({ ok: false, problem: "немає зв'язку", retryable: true }),
+  });
+  expect(await store.isPaused()).toBe(true);
+  expect(text).toContain("Постав її вручну");
 });

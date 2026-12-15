@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { Snapshot } from "../src/engine.ts";
 import { emptyState } from "../src/state.ts";
 import { errorMessage, tick } from "../src/tick.ts";
+import type { InverterSettings } from "../src/deye.ts";
 import { kyivToEpoch } from "../src/time.ts";
 
 const now = kyivToEpoch("2026-12-15", 23 * 60 + 30);
@@ -46,4 +47,35 @@ test("однакова помилка не спамить", () => {
   expect(errorMessage(state, new Error("x"), 0)).toContain("x");
   expect(errorMessage(state, new Error("x"), 60_000)).toBeNull();
   expect(errorMessage(state, new Error("y"), 60_000)).toContain("y");
+});
+
+const settings = (soc: number): InverterSettings => ({
+  slots: ["01:00", "05:00", "09:00", "13:00", "17:00", "21:00"].map((time) => ({ time, soc, gridCharge: true })),
+  template: { power: 8000, voltage: 49, enableGeneration: false, enableSell: false },
+  touOn: true, minSoc: 25, gridChargeAmps: 35,
+});
+
+test("наживо: порівнює з інвертором і запам'ятовує таблицю користувача", () => {
+  const r = tick(snap({ settings: settings(25) }), emptyState(), { live: true });
+  expect(r.write).not.toBeNull();
+  expect(r.state.manualTable).toEqual(settings(25).slots);
+  expect(r.messages.some((m) => m.includes("ПРОБНИЙ"))).toBe(false);
+});
+
+test("наживо: зайвий заряд не переписує частіше ніж раз на годину, нестачу — одразу", () => {
+  const justWrote = { ...emptyState(), writes: [now - 10 * 60_000] };
+  // 100% всюди — зайве, але минуло лише 10 хв.
+  expect(tick(snap({ settings: settings(100) }), justWrote, { live: true }).write).toBeNull();
+  // 25% всюди — нижче потрібного, пишемо попри обмеження.
+  expect(tick(snap({ settings: settings(25) }), justWrote, { live: true }).write).not.toBeNull();
+});
+
+test("наживо без налаштувань інвертора нічого не пише", () => {
+  expect(tick(snap({ settings: null }), emptyState(), { live: true }).write).toBeNull();
+});
+
+test("наживо: Time of Use вимкнено — попередження, без запису", () => {
+  const r = tick(snap({ settings: { ...settings(25), touOn: false } }), emptyState(), { live: true });
+  expect(r.write).toBeNull();
+  expect(r.messages.some((m) => m.includes("Time of Use"))).toBe(true);
 });

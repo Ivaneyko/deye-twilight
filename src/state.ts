@@ -1,8 +1,12 @@
 import type { TouSlot } from "./planner.ts";
 
 export interface State {
-  /** У пробному режимі — остання запропонована таблиця, а не та, що в інверторі. */
+  /** Остання таблиця, яку автоматика записала (або запропонувала в пробному режимі). */
   table: TouSlot[] | null;
+  /** Таблиця, що стояла до автоматики: її повертає /stop. */
+  manualTable: TouSlot[] | null;
+  /** Час кожного запису в інвертор за останні 31 день. */
+  writes: number[];
   scheduleKey: string | null;
   /** Ключ сповіщення -> коли надіслано, щоб не повторювати. */
   alerts: Record<string, number>;
@@ -12,6 +16,8 @@ export interface State {
 
 export const emptyState = (): State => ({
   table: null,
+  manualTable: null,
+  writes: [],
   scheduleKey: null,
   alerts: {},
   loadProfile: null,

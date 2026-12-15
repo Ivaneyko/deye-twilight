@@ -137,10 +137,14 @@ async function setupTelegram(webhookUrl: string | undefined) {
   console.log("\nДодай потрібний рядок у .env");
 }
 
-/** --print: показати повідомлення в терміналі замість Telegram. */
-async function runTick(print: boolean) {
+/**
+ * --print: показати повідомлення в терміналі замість Telegram.
+ * --live: справді писати в інвертор. Без нього локально — завжди пробний режим,
+ * бо локальний стан (.state.json) окремий від Vercel.
+ */
+async function runTick(print: boolean, live: boolean) {
   const notify = print ? async (text: string) => console.log(`\n${text}`) : telegram();
-  const messages = await runOnce(notify);
+  const messages = await runOnce(notify, { live });
   console.log(`\nГотово: ${messages.length} повідомлень${print ? "" : " надіслано в Telegram"}.`);
 }
 
@@ -148,16 +152,21 @@ try {
   const { values, positionals } = parseArgs({
     args: Bun.argv.slice(2),
     allowPositionals: true,
-    options: { soc: { type: "string" }, load: { type: "string" }, print: { type: "boolean" } },
+    options: {
+      soc: { type: "string" },
+      load: { type: "string" },
+      print: { type: "boolean" },
+      live: { type: "boolean" },
+    },
   });
   const command = positionals[0] ?? "plan";
   if (command === "stats") await stats();
   else if (command === "telegram") await setupTelegram(positionals[1]);
   else if (command === "bot") {
     // Локальна перевірка команд бота: bun run bot /status
-    console.log(await handleCommand(positionals[1] ?? "", { store: defaultStore(), snapshot }));
+    console.log(await handleCommand(positionals[1] ?? "", { store: defaultStore(), snapshot, live: values.live ?? false }));
   }
-  else if (command === "tick") await runTick(values.print ?? false);
+  else if (command === "tick") await runTick(values.print ?? false, values.live ?? false);
   else if (command === "plan") await plan(values);
   else throw new Error(`Невідома команда: ${command}`);
 } catch (e) {

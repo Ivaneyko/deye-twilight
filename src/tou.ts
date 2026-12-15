@@ -4,6 +4,12 @@ import { kyivTime, MINUTE } from "./time.ts";
 export const SLOTS = 6;
 const STEP = 5 * MINUTE;
 const DAY_STEPS = (24 * 60) / 5;
+/**
+ * Таблиця циклічна на 24 год, тож кінець доби наперед збігається за годинником
+ * з «зараз» і не може мати свого рівня. Перевіряємо лише найближчі 20 год:
+ * решта перерахується, коли той час наблизиться.
+ */
+const CHECK_STEPS = (20 * 60) / 5;
 
 /** Рівень для таблиці: кратний 5% і з округленням угору, щоб не недозаряджати. */
 export const quantize = (soc: number) => Math.min(100, Math.ceil((soc - 1e-6) / 5) * 5);
@@ -97,6 +103,12 @@ export function buildTable(levels: (number | null)[], now: number): TouSlot[] {
     .sort((a, b) => a.time.localeCompare(b.time));
 }
 
+export interface UpdateReason {
+  /** unsafe — рівень нижчий за потрібний, писати без затримки. */
+  kind: "initial" | "unsafe" | "waste";
+  text: string;
+}
+
 /**
  * Чи варто переписувати таблицю. Причина, якщо так:
  * - десь рівень нижчий за потрібний (небезпечно);
@@ -106,20 +118,44 @@ export function updateReason(
   current: TouSlot[] | null,
   levels: (number | null)[],
   now: number,
-): string | null {
-  if (!current?.length) return "таблиці ще немає";
+): UpdateReason | null {
+  if (!current?.length) return { kind: "initial", text: "таблиці ще немає" };
   let wasteSteps = 0;
-  for (let i = 0; i < levels.length; i++) {
+  for (let i = 0; i < Math.min(levels.length, CHECK_STEPS); i++) {
     const want = levels[i];
     if (want == null) continue;
     const ts = now + i * STEP;
     const have = slotAt(current, ts).soc;
-    if (have < want) return `о ${kyivTime(ts)} потрібно ${want}%, а стоїть ${have}%`;
+    if (have < want) return { kind: "unsafe", text: `о ${kyivTime(ts)} потрібно ${want}%, а стоїть ${have}%` };
     if (have - want >= 10) wasteSteps++;
   }
-  if (wasteSteps >= 12) return `понад ${Math.round((wasteSteps * 5) / 60)} год зайвого заряду`;
+  if (wasteSteps >= 12) {
+    return { kind: "waste", text: `понад ${Math.round((wasteSteps * 5) / 60)} год рівень вищий, ніж потрібно` };
+  }
   return null;
 }
+
+/** Остання перевірка перед записом: кидає помилку, якщо таблиця підозріла. */
+export function validateTable(slots: TouSlot[], minSoc: number): void {
+  if (slots.length !== SLOTS) throw new Error(`у таблиці ${slots.length} проміжків замість ${SLOTS}`);
+  const times = slots.map((s) => s.time);
+  for (const s of slots) {
+    const m = s.time.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+    if (!m || Number(m[2]) % 5 !== 0) throw new Error(`некоректний час ${s.time}`);
+    if (!Number.isInteger(s.soc) || s.soc < minSoc || s.soc > 100) {
+      throw new Error(`рівень ${s.soc}% поза межами ${minSoc}–100%`);
+    }
+  }
+  if (new Set(times).size !== times.length || times.join() !== times.toSorted().join()) {
+    throw new Error("час проміжків повторюється або не по порядку");
+  }
+}
+
+export const sameTable = (a: TouSlot[], b: TouSlot[]) => {
+  const key = (t: TouSlot[]) =>
+    t.map((s) => `${s.time}=${s.soc}=${s.gridCharge}`).toSorted().join();
+  return key(a) === key(b);
+};
 
 export const formatTable = (slots: TouSlot[]) =>
   slots
