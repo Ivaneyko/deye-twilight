@@ -3,6 +3,7 @@ import { applyTable, type Apply } from "./control.ts";
 import { dashboardToken, LINK_DAYS } from "./dashboard/auth.ts";
 import { outlook, planFor, type Cache, type Snapshot, type SnapshotOptions } from "./engine.ts";
 import { clock, pct, range } from "./format.ts";
+import { addDays, HOUR, kyivDate, kyivToEpoch } from "./time.ts";
 import type { State, Store } from "./state.ts";
 import { formatTable } from "./tou.ts";
 
@@ -24,52 +25,61 @@ export interface BotDeps {
 
 const DAY = 24 * 3600_000;
 
+const esc = (s: string) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]!);
+const n = (value: number, digits = 1) => value.toFixed(digits).replace(".", ",");
+
+/** Відповідь на /status у розмітці Telegram HTML; весь текст з даних екранований. */
 export function statusText(snap: Snapshot, paused: boolean, state: State, live: boolean): string {
-  const grid = snap.gridOn === null ? "світло: невідомо" : snap.gridOn ? "світло є" : "⚡ світла НЕМАЄ";
-  const lines = [
-    `🔋 ${pct(snap.soc)} · ${grid}`,
-    `Споживання ${snap.loadKwNow?.toFixed(2) ?? "?"} кВт · сонце ${snap.solarKwNow?.toFixed(2) ?? "?"} кВт`,
-  ];
+  const grid = snap.gridOn === null ? "❔ світло: невідомо" : snap.gridOn ? "🔌 світло є" : "🕯 <b>світла немає</b>";
+  const lines = [`🔋 <b>${pct(snap.soc)}</b>  ·  ${grid}`, `🏠 Споживання <b>${n(snap.loadKwNow ?? 0, 2)} кВт</b>`];
+
+  // Сонце: зараз, від ранку (лічильник інвертора) і скільки обережно чекаємо до вечора.
+  const tomorrow = kyivToEpoch(addDays(kyivDate(snap.now), 1));
+  let ahead = 0;
+  for (let ts = snap.now; ts < tomorrow; ts += HOUR) ahead += snap.solar(ts) * Math.min(1, (tomorrow - ts) / HOUR);
+  const sun = [`☀️ Панелі <b>${n(snap.solarKwNow ?? 0, 2)} кВт</b>`];
+  if (snap.solarTodayKwh != null) sun.push(`сьогодні ${n(snap.solarTodayKwh)} кВт·год`);
+  if (ahead >= 0.05) sun.push(`ще ≈${n(ahead)} кВт·год до вечора`);
+  lines.push(sun.join("  ·  "));
   if (snap.stale) lines.push("📡 Дані інвертора застарілі");
 
   const look = outlook(snap);
-  for (const note of look.notes) lines.push(`⚠️ ${note}`);
+  for (const note of look.notes) lines.push(`⚠️ ${esc(note)}`);
   if (snap.schedule.knownUntil > snap.now) {
     const plan = planFor(snap, look);
     const isForecast = (start: number) => look.forecastFrom !== null && start >= look.forecastFrom;
     const next = plan.planned[0];
+    lines.push("");
     if (!next) {
-      lines.push("\nВідключень попереду не видно.");
+      lines.push("🟢 Відключень попереду не видно");
     } else {
-      const verdict = next.emptyAt ? `✗ вистачить лише до ${clock(next.emptyAt)}` : "✓ вистачить";
-      const title = next.start <= snap.now ? "Зараз відключення" : "Наступне відключення";
+      const verdict = next.emptyAt ? `🔴 вистачить лише до ${clock(next.emptyAt)}` : "✅ вистачить";
+      const title = next.start <= snap.now ? "🕯 <b>Зараз відключення</b>" : "⏳ <b>Наступне відключення</b>";
       lines.push(
-        `\n${title}: ${range(next.start, next.end)}${isForecast(next.start) ? " (можливе)" : ""}`,
-        `${pct(next.socStart)} → ${pct(next.socEnd)} ${verdict}`,
+        `${title}  ${range(next.start, next.end)}${isForecast(next.start) ? " <i>(можливе)</i>" : ""}`,
+        `      ${pct(next.socStart)} → ${pct(next.socEnd)}  ${verdict}`,
       );
       const more = plan.planned.slice(1);
-      const known = more.filter((f) => !isForecast(f.start)).length;
-      if (known) lines.push(`і ще ${known} за графіком`);
-      if (more.length > known) lines.push(`Графіка далі немає: готуюся до відключень: ${look.assumedLabel}`);
+      const known = more.filter((f) => !isForecast(f.start));
+      for (const f of known) {
+        lines.push(`      далі ${range(f.start, f.end)}: ${pct(f.socStart)} → ${pct(f.socEnd)} ${f.emptyAt ? "🔴" : "✅"}`);
+      }
+      if (more.length > known.length) lines.push(`🌙 Графіка далі немає, готуюся до: ${esc(look.assumedLabel)}`);
     }
     const charge = plan.windows.find((w) => w.chargeStart !== null);
-    if (charge) lines.push(`Заряд від мережі: ${range(charge.chargeStart!, charge.chargeEnd!)} до ${pct(charge.targetSoc)}`);
+    if (charge) lines.push(`⚡️ Заряд від мережі ${range(charge.chargeStart!, charge.chargeEnd!)} до ${pct(charge.targetSoc)}`);
   }
 
-  if (snap.settings) {
-    lines.push(`\nВ інверторі зараз:\n${formatTable(snap.settings.slots)}`);
-  }
-  if (!live && state.table && !paused) lines.push(`\nАвтоматика пропонує:\n${formatTable(state.table)}`);
-  const mode = paused
-    ? "⏸ на паузі (/start, щоб увімкнути)"
-    : live
-      ? "увімкнена, керує інвертором"
-      : "увімкнена, пробний режим — в інвертор не пише";
-  lines.push(`\nАвтоматика: ${mode}`);
-  if (live) {
+  if (snap.settings) lines.push("", "🗓 <b>В інверторі зараз</b>", `<pre>${esc(formatTable(snap.settings.slots))}</pre>`);
+  if (!live && state.table && !paused) lines.push("", "💡 <b>Автоматика пропонує</b>", `<pre>${esc(formatTable(state.table))}</pre>`);
+
+  const mode = paused ? "⏸ <b>на паузі</b> — /start, щоб увімкнути" : live ? "🤖 керує інвертором" : "🧪 пробний режим — в інвертор не пише";
+  lines.push("", mode);
+  if (live && !paused) {
     const today = state.writes.filter((ts) => snap.now - ts < DAY).length;
-    lines.push(`Записів в інвертор: ${today} за добу, ${state.writes.length} за 31 день`);
+    lines.push(`✍️ Записів: ${today} за добу, ${state.writes.length} за 31 день`);
   }
+  lines.push("📊 /dashboard");
   return lines.join("\n");
 }
 
@@ -96,8 +106,8 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
       const result = await (deps.apply ?? applyTable)(state.manualTable);
       lines.push(
         result.ok
-          ? `Повернув твою таблицю:\n${formatTable(state.manualTable)}`
-          : `⚠️ Не вдалося повернути твою таблицю (${result.problem}). Постав її вручну:\n${formatTable(state.manualTable)}`,
+          ? `Повернув твою таблицю:\n<pre>${esc(formatTable(state.manualTable))}</pre>`
+          : `⚠️ Не вдалося повернути твою таблицю (${esc(result.problem ?? "")}). Постав її вручну:\n<pre>${esc(formatTable(state.manualTable))}</pre>`,
       );
     }
     lines.push("/start — увімкнути знову.");
@@ -115,7 +125,7 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
     if (!deps.baseUrl) return "Адреса дашборду невідома.";
     const now = (deps.now ?? Date.now)();
     const url = `${deps.baseUrl}/api/dashboard?t=${dashboardToken(now + LINK_DAYS * DAY)}`;
-    return `📊 Дашборд (посилання діє ${LINK_DAYS} днів, не пересилай стороннім):\n${url}`;
+    return `📊 Дашборд (посилання діє ${LINK_DAYS} днів, не пересилай стороннім):\n${esc(url)}`;
   }
   if (command === "/status") {
     const [state, paused] = await Promise.all([store.load(), store.isPaused()]);

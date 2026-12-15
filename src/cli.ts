@@ -30,7 +30,7 @@ async function manualSnapshot(socArg: string | undefined, loadArg: string | unde
   const solar = (ts: number) => (potential ? potential(ts) * factor : 0);
   console.log(`РУЧНІ ДАНІ, не з інвертора: заряд ${pct(soc)}, споживання ${kw} кВт`);
   return {
-    now, soc, loadKwNow: null, solarKwNow: null, gridOn: null, stale: false, settings: null,
+    now, soc, loadKwNow: null, solarKwNow: null, solarTodayKwh: null, gridOn: null, stale: false, settings: null,
     schedule, solar, solarFactorToday: factor, load: () => kw, calibration: null, warnings,
   };
 }

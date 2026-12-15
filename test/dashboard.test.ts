@@ -44,7 +44,7 @@ test("сторінка рендериться з даними й екранує 
   const plan = makePlan({ now, until: now + 24 * 3600_000, soc: 50, outages: [outage], load: () => 0.5, solar: () => 0, battery, reserve: () => 25, currentSlots: null });
   const data = {
     snap: {
-      now, soc: 50, loadKwNow: 0.5, solarKwNow: 0.1, gridOn: true, stale: false, settings: null,
+      now, soc: 50, loadKwNow: 0.5, solarKwNow: 0.1, solarTodayKwh: null, gridOn: true, stale: false, settings: null,
       schedule: { days: [], outages: [outage], knownUntil: kyivToEpoch("2026-12-16"), recentSequences: [] },
       load: () => 0.5, solar: () => 0, solarFactorToday: 0.13, calibration: null, warnings: [],
     },

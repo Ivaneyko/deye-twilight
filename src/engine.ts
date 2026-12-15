@@ -15,6 +15,8 @@ export interface Snapshot {
   soc: number;
   loadKwNow: number | null;
   solarKwNow: number | null;
+  /** Скільки панелі дали від початку доби (лічильник інвертора), кВт·год. */
+  solarTodayKwh: number | null;
   gridOn: boolean | null;
   stale: boolean;
   settings: InverterSettings | null;
@@ -98,6 +100,7 @@ export async function snapshot(cache: Cache = {}, { readSettings = true }: Snaps
     soc: current.soc,
     loadKwNow: current.loadKw,
     solarKwNow: current.solarKw,
+    solarTodayKwh: current.solarTodayKwh,
     gridOn: current.gridOn,
     stale: !current.updatedAt || now - current.updatedAt > 30 * MINUTE,
     settings,

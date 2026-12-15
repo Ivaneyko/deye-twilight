@@ -11,7 +11,7 @@ const today = [
   { start: at("2026-12-15", 12, 30), end: at("2026-12-15", 15) },
 ];
 const snap = (over: Partial<Snapshot> = {}, outages = today, sequences = [single(4.5)]): Snapshot => ({
-  now: at("2026-12-15", 16), soc: 60, loadKwNow: 0.5, solarKwNow: 0, gridOn: true, stale: false, settings: null,
+  now: at("2026-12-15", 16), soc: 60, loadKwNow: 0.5, solarKwNow: 0, solarTodayKwh: null, gridOn: true, stale: false, settings: null,
   schedule: {
     days: [{ date: "2026-12-15", updatedAt: null, outages }],
     outages,

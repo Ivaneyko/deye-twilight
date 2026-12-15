@@ -8,7 +8,7 @@ import { kyivToEpoch } from "../src/time.ts";
 const now = kyivToEpoch("2026-12-15", 23 * 60 + 30);
 const outage = { start: kyivToEpoch("2026-12-16", 6 * 60), end: kyivToEpoch("2026-12-16", 9 * 60 + 30) };
 const snap = (over: Partial<Snapshot> = {}): Snapshot => ({
-  now, soc: 45, loadKwNow: 0.5, solarKwNow: 0, gridOn: true, stale: false, settings: null,
+  now, soc: 45, loadKwNow: 0.5, solarKwNow: 0, solarTodayKwh: null, gridOn: true, stale: false, settings: null,
   schedule: {
     days: [
       { date: "2026-12-15", updatedAt: null, outages: [] },

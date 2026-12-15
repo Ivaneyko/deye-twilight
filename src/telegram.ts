@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
-export type Notify = (text: string) => Promise<void>;
+/** html — розмітка Telegram (<b>, <pre>); текст з даних тоді має бути екранований. */
+export type Notify = (text: string, options?: { html?: boolean }) => Promise<void>;
 
 /**
  * Секрет вебхука виводимо з токена бота: окрема змінна не потрібна,
@@ -51,11 +52,16 @@ const api = (method: string) => {
 export function telegram(): Notify {
   const chatId = process.env.TELEGRAM_CHAT_ID;
   if (!chatId) throw new Error("Не задано TELEGRAM_CHAT_ID: напиши боту /start і запусти `bun run telegram`");
-  return async (text) => {
+  return async (text, options) => {
     const res = await fetch(api("sendMessage"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text, disable_web_page_preview: true }),
+      body: JSON.stringify({
+        chat_id: chatId,
+        text,
+        disable_web_page_preview: true,
+        ...(options?.html ? { parse_mode: "HTML" } : {}),
+      }),
       signal: AbortSignal.timeout(10_000),
     });
     // Токен у тексті помилки не показуємо.

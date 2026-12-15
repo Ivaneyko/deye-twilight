@@ -22,7 +22,8 @@ export async function POST(request: Request): Promise<Response> {
   try {
     // Публічна адреса продакшну (системна змінна Vercel), інакше — адреса запиту.
     const host = process.env.VERCEL_PROJECT_PRODUCTION_URL ?? new URL(request.url).host;
-    await reply(await handleCommand(message.text, { store: defaultStore(), snapshot, baseUrl: `https://${host}` }));
+    const text = await handleCommand(message.text, { store: defaultStore(), snapshot, baseUrl: `https://${host}` });
+    await reply(text, { html: true });
   } catch (e) {
     await reply(`⚠️ Не вдалося виконати команду: ${(e as Error).message}`).catch(() => {});
   }

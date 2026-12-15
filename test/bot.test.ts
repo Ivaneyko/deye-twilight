@@ -19,7 +19,7 @@ function memoryStore(): Store {
 const now = kyivToEpoch("2026-12-15", 10 * 60);
 const outage = { start: kyivToEpoch("2026-12-15", 12 * 60 + 30), end: kyivToEpoch("2026-12-15", 15 * 60) };
 const snap = (): Snapshot => ({
-  now, soc: 58, loadKwNow: 0.5, solarKwNow: 0.3, gridOn: true, stale: false,
+  now, soc: 58, loadKwNow: 0.5, solarKwNow: 0.3, solarTodayKwh: null, gridOn: true, stale: false,
   settings: {
     slots: [{ time: "01:00", soc: 60, gridCharge: true }], touOn: true, minSoc: 25, gridChargeAmps: 35,
     template: { power: 8000, voltage: 49, enableGeneration: false, enableSell: false },
@@ -47,7 +47,7 @@ test("/status показує батарею, наступне відключен
   const text = await handleCommand("/status@deye_twilight_bot", { store: memoryStore(), snapshot: async () => snap(), live: false });
   expect(text).toContain("58%");
   expect(text).toContain("12:30–15:00");
-  expect(text).toContain("✓ вистачить");
+  expect(text).toContain("✅ вистачить");
   expect(text).toContain("пробний режим");
 });
 
@@ -65,7 +65,7 @@ test("на паузі таблицю не пропонує, а сповіщен�
 test("відключення, що вже триває, так і називає", async () => {
   const during = { ...snap(), now: kyivToEpoch("2026-12-15", 13 * 60), gridOn: false };
   const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => during, live: false });
-  expect(text).toContain("Зараз відключення: 15.12 12:30–15:00");
+  expect(text).toContain("Зараз відключення</b>  15.12 12:30–15:00");
 });
 
 test("/stop наживо повертає таблицю, що стояла до автоматики", async () => {
@@ -91,4 +91,16 @@ test("/stop наживо: якщо повернути не вийшло, пау�
   });
   expect(await store.isPaused()).toBe(true);
   expect(text).toContain("Постав її вручну");
+});
+
+test("/status: сонце від ранку, HTML екранується", async () => {
+  const s = { ...snap(), solarTodayKwh: 1.25, solar: () => 0.2 };
+  s.settings = { ...s.settings!, slots: [{ time: "01:00", soc: 60, gridCharge: true }] };
+  const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => s, live: false });
+  expect(text).toContain("сьогодні 1,3 кВт·год");
+  expect(text).toContain("до вечора");
+  expect(text).toMatch(/<pre>[^<]*<\/pre>/);
+  // Жодних незакритих чи сторонніх тегів, крім дозволених Telegram.
+  const tags = [...text.matchAll(/<\/?([a-z]+)/g)].map((m) => m[1]);
+  expect(tags.every((t) => ["b", "i", "pre"].includes(t!))).toBe(true);
 });
