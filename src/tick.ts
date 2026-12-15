@@ -2,6 +2,9 @@ import { config } from "./config.ts";
 import { floorSoc, outlook, planFor, type Snapshot } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import type { TouSlot } from "./planner.ts";
+import { duration } from "./words.ts";
+
+const REMIND_BEFORE_MS = 45 * 60_000;
 import type { State } from "./state.ts";
 import { buildTable, desiredLevels, formatTable, updateReason } from "./tou.ts";
 
@@ -16,6 +19,8 @@ export interface TickOptions {
 export interface TickResult {
   state: State;
   messages: string[];
+  /** Повідомлення для всіх (власник і глядачі): нагадування перед відключенням. */
+  broadcast: string[];
   /** Що записати в інвертор; запис і повідомлення про нього робить run.ts. */
   write: { table: TouSlot[]; summary: string; reason: string } | null;
 }
@@ -62,6 +67,23 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   }
   const plan = planFor(snap, look);
   const label = (start: number) => (look.forecastFrom !== null && start >= look.forecastFrom ? " (можливе)" : "");
+
+  // Нагадування за 30–45 хв (запуск може зсунутися в межах свого 15-хв вікна).
+  const broadcast: string[] = [];
+  for (const f of plan.planned) {
+    if (look.forecastFrom !== null && f.start >= look.forecastFrom) continue; // лише за графіком
+    const left = f.start - snap.now;
+    const key = `remind:${f.start}`;
+    if (left <= 0 || left > REMIND_BEFORE_MS || next.alerts[key]) continue;
+    next.alerts[key] = snap.now;
+    broadcast.push(
+      `⏳ Через ${duration(left)}, о ${clock(f.start)}, вимкнуть світло до ${clock(f.end, true)}.\n` +
+        (f.emptyAt
+          ? `🔴 Батареї (${pct(snap.soc)}) вистачить лише до ${clock(f.emptyAt)}. ` +
+            "Під час відключення не вмикайте бойлер, індукцію й обігрівачі."
+          : `Батарея ${pct(snap.soc)}, на кінець буде ~${pct(f.socEnd)} — вистачить ✅`),
+    );
+  }
 
   for (const f of plan.planned) {
     if (f.emptyAt) {
@@ -110,7 +132,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   for (const [key, at] of Object.entries(next.alerts)) {
     if (snap.now - at > 3 * DAY) delete next.alerts[key];
   }
-  return { state: next, messages, write };
+  return { state: next, messages, broadcast, write };
 }
 
 /** Помилки повідомляємо не частіше ніж раз на годину, якщо текст той самий. */

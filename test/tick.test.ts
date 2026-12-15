@@ -93,3 +93,20 @@ test("прочитані налаштування зберігаються дл�
   expect(r.state.settings?.value.minSoc).toBe(25);
   expect(r.state.settings?.at).toBe(now);
 });
+
+test("нагадування за 30–45 хв до відключення — один раз, усім", () => {
+  const before = outage.start - 40 * 60_000;
+  const r = tick(snap({ now: before }), emptyState());
+  expect(r.broadcast).toHaveLength(1);
+  expect(r.broadcast[0]).toContain("Через 40 хв, о 06:00, вимкнуть світло до 09:30");
+  expect(r.broadcast[0]).toContain("вистачить ✅");
+  expect(tick(snap({ now: before + 15 * 60_000 }), r.state).broadcast).toEqual([]);
+  // Ще рано.
+  expect(tick(snap({ now: outage.start - 2 * 3600_000 }), emptyState()).broadcast).toEqual([]);
+});
+
+test("нагадування попереджає, коли не вистачить", () => {
+  const r = tick(snap({ now: outage.start - 30 * 60_000, soc: 26, load: () => 3 }), emptyState());
+  expect(r.broadcast[0]).toContain("🔴");
+  expect(r.broadcast[0]).toContain("не вмикайте бойлер");
+});

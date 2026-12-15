@@ -1,7 +1,43 @@
 import { createHash } from "node:crypto";
 
-/** html — розмітка Telegram (<b>, <pre>); текст з даних тоді має бути екранований. */
-export type Notify = (text: string, options?: { html?: boolean }) => Promise<void>;
+export type InlineKeyboard = { text: string; callback_data?: string; url?: string }[][];
+
+export interface SendOptions {
+  /** Розмітка Telegram HTML (<b>, <pre>); текст з даних тоді має бути екранований. */
+  html?: boolean;
+  /** Кнопки під повідомленням. */
+  keyboard?: InlineKeyboard;
+}
+
+export type Notify = (text: string, options?: SendOptions) => Promise<void>;
+
+const body = (text: string, options?: SendOptions) => ({
+  text,
+  disable_web_page_preview: true,
+  ...(options?.html ? { parse_mode: "HTML" } : {}),
+  ...(options?.keyboard ? { reply_markup: { inline_keyboard: options.keyboard } } : {}),
+});
+
+async function call(method: string, payload: object): Promise<{ ok: boolean; description?: string }> {
+  const res = await fetch(api(method), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  });
+  return (await res.json()) as { ok: boolean; description?: string };
+}
+
+/** Замінює текст повідомлення (кнопка «Оновити»). Якщо нічого не змінилося — не помилка. */
+export async function editMessage(chatId: string, messageId: number, text: string, options?: SendOptions) {
+  const r = await call("editMessageText", { chat_id: chatId, message_id: messageId, ...body(text, options) });
+  if (!r.ok && !r.description?.includes("not modified")) throw new Error(`Telegram: ${r.description}`);
+}
+
+/** Прибирає «годинник» з натиснутої кнопки; text — коротка спливна підказка. */
+export async function answerCallback(id: string, text?: string) {
+  await call("answerCallbackQuery", { callback_query_id: id, ...(text ? { text } : {}) }).catch(() => {});
+}
 
 /**
  * Секрет вебхука виводимо з токена бота: окрема змінна не потрібна,
@@ -20,7 +56,7 @@ export async function setWebhook(url: string): Promise<void> {
     body: JSON.stringify({
       url,
       secret_token: webhookSecret(),
-      allowed_updates: ["message"],
+      allowed_updates: ["message", "callback_query"],
       drop_pending_updates: true,
     }),
     signal: AbortSignal.timeout(10_000),
@@ -31,6 +67,7 @@ export async function setWebhook(url: string): Promise<void> {
   const view = [
     { command: "status", description: "Батарея, світло і наступне відключення" },
     { command: "dashboard", description: "Посилання на дашборд" },
+    { command: "inverter", description: "Налаштування інвертора" },
   ];
   const control = [
     { command: "stop", description: "Поставити автоматику на паузу" },
@@ -72,12 +109,7 @@ export function telegram(chatId: string = ownerChat()): Notify {
     const res = await fetch(api("sendMessage"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text,
-        disable_web_page_preview: true,
-        ...(options?.html ? { parse_mode: "HTML" } : {}),
-      }),
+      body: JSON.stringify({ chat_id: chatId, ...body(text, options) }),
       signal: AbortSignal.timeout(10_000),
     });
     // Токен у тексті помилки не показуємо.

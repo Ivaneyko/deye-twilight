@@ -9,7 +9,11 @@ import { errorMessage, tick } from "./tick.ts";
 /** Спільне для Vercel і локального запуску: стан, дані, крок, запис, повідомлення. */
 export async function runOnce(
   notify: Notify,
-  { live = config.live, apply = applyTable }: { live?: boolean; apply?: Apply } = {},
+  {
+    live = config.live,
+    apply = applyTable,
+    broadcast = notify,
+  }: { live?: boolean; apply?: Apply; /** Усім (власник і глядачі). */ broadcast?: Notify } = {},
 ): Promise<string[]> {
   // Помилки налаштування (немає Redis тощо) теж мають дійти в Telegram.
   let store: Store;
@@ -58,6 +62,7 @@ export async function runOnce(
     }
 
     for (const text of messages) await notify(text);
+    for (const text of result.broadcast) await broadcast(text);
     await store.save(result.state);
     return messages;
   } catch (e) {

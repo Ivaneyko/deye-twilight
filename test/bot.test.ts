@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { handleCommand } from "../src/bot.ts";
+import { handleCommand, statusKeyboard } from "../src/bot.ts";
 import type { Snapshot } from "../src/engine.ts";
 import { emptyState, type Store } from "../src/state.ts";
 import { kyivToEpoch } from "../src/time.ts";
@@ -49,7 +49,7 @@ test("/status показує батарею, наступне відключен
   expect(text).toContain("58%");
   expect(text).toContain("12:30–15:00");
   expect(text).toContain("✅ вистачить");
-  expect(text).toContain("пробний режим");
+  expect(text).toContain("Пробний режим");
 });
 
 test("невідомий текст — підказка", async () => {
@@ -66,7 +66,8 @@ test("на паузі таблицю не пропонує, а сповіщен�
 test("відключення, що вже триває, так і називає", async () => {
   const during = { ...snap(), now: kyivToEpoch("2026-12-15", 13 * 60), gridOn: false };
   const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => during, live: false });
-  expect(text).toContain("Зараз відключення</b>  15.12 12:30–15:00");
+  expect(text).toContain("Зараз відключення</b> — світло дадуть о 15:00 (через 2 год)");
+  expect(text.split("\n")[0]).toContain("Батареї вистачить до кінця відключення");
 });
 
 test("/stop наживо повертає таблицю, що стояла до автоматики", async () => {
@@ -98,9 +99,8 @@ test("/status: сонце від ранку, HTML екранується", async
   const s = { ...snap(), solarTodayKwh: 1.25, solar: () => 0.2 };
   s.settings = { ...s.settings!, slots: [{ time: "01:00", soc: 60, gridCharge: true }] };
   const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => s, live: false });
-  expect(text).toContain("сьогодні 1,3 кВт·год");
-  expect(text).toContain("до вечора");
-  expect(text).toMatch(/<pre>[^<]*<\/pre>/);
+  expect(text).toContain("за сьогодні панелі виробили 1,3 кВт·год (≈8% батареї)");
+  expect(text).toContain("до заходу сонця панелі ще дадуть ≈2,8 кВт·год");
   // Жодних незакритих чи сторонніх тегів, крім дозволених Telegram.
   const tags = [...text.matchAll(/<\/?([a-z]+)/g)].map((m) => m[1]);
   expect(tags.every((t) => ["b", "i", "pre"].includes(t!))).toBe(true);
@@ -117,4 +117,42 @@ test("глядач бачить лише /status і /dashboard, /stop і /start 
   expect(await handleCommand("/status", deps)).toContain("58%");
   expect(await handleCommand("/dashboard", deps)).toContain("https://x.app/api/dashboard");
   expect(await handleCommand("що?", deps)).not.toContain("/start");
+});
+
+test("/status пояснює можливе відключення і чому заряд знизиться", async () => {
+  const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => snap(), live: true });
+  expect(text).toContain("Графік на завтра ще не опублікували");
+  expect(text).toContain("одразу після 00:00");
+  expect(text).toContain("щоб менше купувати з мережі");
+  expect(text).toContain("сьогодні 12:30–15:00");
+  expect(text).not.toContain("<pre>"); // таблиця — у /inverter
+});
+
+test("/inverter показує таблицю й пояснює, як її читати", async () => {
+  const text = await handleCommand("/inverter", { store: memoryStore(), snapshot: async () => snap(), live: true, role: "viewer" });
+  expect(text).toContain("<pre>01:00–01:00  60%</pre>");
+  expect(text).toContain("мінімуму 25%");
+});
+
+test("дружині /status без рядків про автоматику", async () => {
+  const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => snap(), live: true, role: "viewer" });
+  expect(text).not.toContain("Автоматика");
+  expect(text).toContain("батареї вистачить на ~");
+});
+
+test("/status: першим рядком головне — і червоний, коли не вистачає", async () => {
+  const ok = await handleCommand("/status", { store: memoryStore(), snapshot: async () => snap(), live: true });
+  expect(ok.split("\n")[0]).toBe("🟢 <b>Усе гаразд — батареї вистачить на всі відключення</b>");
+  expect(ok).toContain("Відключення через 2 год 30 хв</b> — сьогодні 12:30–15:00");
+  const low = await handleCommand("/status", { store: memoryStore(), snapshot: async () => ({ ...snap(), soc: 26, load: () => 3 }), live: true });
+  expect(low.split("\n")[0]).toContain("🔴");
+  expect(low.split("\n")[0]).toContain("не вистачить");
+});
+
+test("кнопки під /status: оновити, дашборд з робочим посиланням, налаштування", () => {
+  process.env.TELEGRAM_BOT_TOKEN ??= "test-token";
+  const kb = statusKeyboard("https://x.app", Date.now());
+  expect(kb[0]![0]).toEqual({ text: "🔄 Оновити", callback_data: "status" });
+  expect(kb[0]![1]!.url).toStartWith("https://x.app/api/dashboard?t=");
+  expect(kb[1]![0]!.callback_data).toBe("inverter");
 });
