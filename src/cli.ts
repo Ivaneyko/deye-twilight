@@ -1,7 +1,8 @@
 import { parseArgs } from "node:util";
 import { config } from "./config.ts";
 import { Deye } from "./deye.ts";
-import { fetchSolarSafe, floorSoc, outlook, planFor, snapshot, type Snapshot } from "./engine.ts";
+import { floorSoc, outlook, planFor, snapshot, type Snapshot } from "./engine.ts";
+import { fetchSolarForecast } from "./weather.ts";
 import { clock, day, pct, range } from "./format.ts";
 import { fetchSchedule } from "./outages.ts";
 import type { OutageForecast } from "./planner.ts";
@@ -20,14 +21,17 @@ async function manualSnapshot(socArg: string | undefined, loadArg: string | unde
   }
   const now = Math.floor(Date.now() / (5 * MINUTE)) * 5 * MINUTE;
   const warnings: string[] = [];
-  const [schedule, solar] = await Promise.all([
+  const [schedule, potential] = await Promise.all([
     fetchSchedule(config.outageGroup, kyivDate(now)),
-    fetchSolarSafe(warnings),
+    fetchSolarForecast().catch(() => null),
   ]);
+  // Без історії інвертора: обережна частка, як у калібруванні за замовчуванням.
+  const factor = 0.15;
+  const solar = (ts: number) => (potential ? potential(ts) * factor : 0);
   console.log(`РУЧНІ ДАНІ, не з інвертора: заряд ${pct(soc)}, споживання ${kw} кВт`);
   return {
     now, soc, loadKwNow: null, solarKwNow: null, gridOn: null, stale: false, settings: null,
-    schedule, solar, load: () => kw, loadProfile: null, warnings,
+    schedule, solar, solarFactorToday: factor, load: () => kw, calibration: null, warnings,
   };
 }
 
@@ -48,6 +52,14 @@ async function plan(opts: { soc?: string; load?: string }) {
   for (const w of snap.warnings) console.log(`⚠ ${w}`);
   const look = outlook(snap);
   for (const note of look.notes) console.log(`⚠ ${note}`);
+  if (snap.calibration) {
+    const c = snap.calibration;
+    console.log(
+      `Споживання: за годинами, як у 9 днів з 10 за ${21} днів. ` +
+        `Сонце: ${Math.round(snap.solarFactorToday * 100)}% прогнозу сьогодні, ` +
+        `${Math.round(c.solarLow * 100)}% надалі (звично ${Math.round(c.solarTypical * 100)}%, за ${c.solarDays} дн.)`,
+    );
+  }
 
   for (const d of [today, addDays(today, 1)]) {
     const from = kyivToEpoch(d);
@@ -57,7 +69,7 @@ async function plan(opts: { soc?: string; load?: string }) {
     const list = s?.outages.map((o) => `${clock(o.start)}–${clock(o.end, true)}`).join(", ");
     console.log(
       `\n${day(from)}: ${s ? `без світла ${list || "—"} (станом на ${s.updatedAt ?? "?"})` : "графік ще не опубліковано"}` +
-        `\n       сонце ≈ ${kwh.toFixed(1)} кВт·год`,
+        `\n       сонце, на яке розраховую: ≈ ${kwh.toFixed(1)} кВт·год`,
     );
   }
   if (schedule.knownUntil <= now) {

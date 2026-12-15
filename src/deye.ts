@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import { kyivHour } from "./time.ts";
+import type { Sample } from "./calibration.ts";
 import type { TouSlot } from "./planner.ts";
-import type { PowerForecast } from "./weather.ts";
 
 /** Клієнт Deye Cloud. Навмисно лише читання: команд інвертору тут немає. */
 const BASE = "https://eu1-developer.deyecloud.com/v1.0";
@@ -10,6 +9,8 @@ export interface StationNow {
   soc: number;
   loadKw: number;
   solarKw: number;
+  /** Скільки панелі дали від початку доби, кВт·год. */
+  solarTodayKwh: number | null;
   /** За напругою на вході; null, якщо інвертор її не повідомив. */
   gridOn: boolean | null;
   updatedAt: number | null;
@@ -31,10 +32,6 @@ export interface InverterSettings {
   gridChargeAmps: number;
 }
 
-export interface PowerSample {
-  ts: number;
-  loadKw: number;
-}
 
 export interface DayEnergy {
   date: string;
@@ -96,6 +93,8 @@ async function postOnce<T>(path: string, body: unknown, token?: string): Promise
 interface HistoryItem {
   timeStamp?: unknown;
   consumptionPower?: number | null;
+  generationPower?: number | null;
+  batterySOC?: number | null;
   year?: number;
   month?: number;
   day?: number;
@@ -148,13 +147,16 @@ export class Deye {
       deviceDataList?: { dataList?: { key: string; value: string }[] }[];
     }>("/device/latest", { deviceList: [this.inverterSn] }, this.token);
     const [d, { deviceDataList }] = await Promise.all([station, device]);
-    const voltage = deviceDataList?.[0]?.dataList?.find((x) => x.key === "GridVoltageL1L2")?.value;
+    const point = (key: string) => deviceDataList?.[0]?.dataList?.find((x) => x.key === key)?.value;
+    const voltage = point("GridVoltageL1L2");
+    const pvToday = point("PVDailyPowerGenerationActive") ?? point("DailyActiveProduction");
 
     if (d.batterySOC == null) throw new Error("Deye не повернув заряд батареї");
     return {
       soc: d.batterySOC,
       loadKw: (d.consumptionPower ?? 0) / 1000,
       solarKw: (d.generationPower ?? 0) / 1000,
+      solarTodayKwh: pvToday == null || !Number.isFinite(Number(pvToday)) ? null : Number(pvToday),
       gridOn: voltage == null ? null : Number(voltage) > 100,
       updatedAt: parseTimestamp(d.lastUpdateTime),
     };
@@ -250,14 +252,25 @@ export class Deye {
     return stationDataItems ?? [];
   }
 
-  async loadSamples(dates: string[]): Promise<PowerSample[]> {
-    const days = await Promise.all(dates.map((d) => this.history(1, d, d)));
-    return days.flat().flatMap((item) => {
-      const ts = parseTimestamp(item.timeStamp);
-      if (ts == null || item.consumptionPower == null) return [];
-      return [{ ts, loadKw: item.consumptionPower / 1000 }];
-    });
+  /** 5-хвилинні заміри станції за дні (один запит на день, тому партіями). */
+  async samples(dates: string[]): Promise<Sample[]> {
+    const out: Sample[] = [];
+    for (let i = 0; i < dates.length; i += 5) {
+      const days = await Promise.all(dates.slice(i, i + 5).map((d) => this.history(1, d, d)));
+      for (const item of days.flat()) {
+        const ts = parseTimestamp(item.timeStamp);
+        if (ts == null || item.consumptionPower == null) continue;
+        out.push({
+          ts,
+          loadKw: item.consumptionPower / 1000,
+          solarKw: (item.generationPower ?? 0) / 1000,
+          soc: item.batterySOC ?? null,
+        });
+      }
+    }
+    return out.sort((a, b) => a.ts - b.ts);
   }
+
 
   /** endDate не включно, максимум 31 день. */
   async dailyEnergy(startDate: string, endDate: string): Promise<DayEnergy[]> {
@@ -270,20 +283,3 @@ export class Deye {
     }));
   }
 }
-
-/** Середнє споживання (кВт) для кожної години доби за київським часом. */
-export function hourlyLoadProfile(samples: PowerSample[]): number[] {
-  if (samples.length === 0) throw new Error("Немає історії споживання для прогнозу");
-  const mean = (list: number[]) => list.reduce((a, b) => a + b, 0) / list.length;
-  const overall = mean(samples.map((s) => s.loadKw));
-  const byHour = Map.groupBy(samples, (s) => kyivHour(s.ts));
-  return Array.from({ length: 24 }, (_, hour) => {
-    const list = byHour.get(hour);
-    return list ? mean(list.map((s) => s.loadKw)) : overall;
-  });
-}
-
-export const profileForecast =
-  (profile: number[]): PowerForecast =>
-  (ts) =>
-    profile[kyivHour(ts)]!;

@@ -27,7 +27,7 @@ export interface TickResult {
 export function tick(snap: Snapshot, state: State, options: TickOptions = {}): TickResult {
   const { paused = false, live = false } = options;
   const next: State = structuredClone(state);
-  next.loadProfile = snap.loadProfile;
+  next.calibration = snap.calibration;
   const messages: string[] = [];
   const once = (key: string, text: string) => {
     if (next.alerts[key]) return;

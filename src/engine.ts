@@ -1,12 +1,12 @@
+import { calibrate, HISTORY_DAYS, profileForecast, todaySolarFactor, type Calibration } from "./calibration.ts";
 import { config } from "./config.ts";
-import { Deye, hourlyLoadProfile, profileForecast, type InverterSettings } from "./deye.ts";
+import { Deye, type InverterSettings } from "./deye.ts";
 import { fetchSchedule, mergeIntervals, type Interval, type OutageSchedule } from "./outages.ts";
 import { makePlan, type Plan } from "./planner.ts";
-import { addDays, kyivDate, MINUTE } from "./time.ts";
-import { fetchSolarForecast, type PowerForecast } from "./weather.ts";
+import { addDays, HOUR, kyivDate, kyivToEpoch, MINUTE } from "./time.ts";
+import { fetchPastSolarForecasts, fetchSolarForecast, type PowerForecast } from "./weather.ts";
 
-const DAY = 24 * 3600_000;
-const HOUR = 3600_000;
+const DAY = 24 * HOUR;
 /** Якщо архів графіків недоступний. */
 const DEFAULT_OUTAGE_HOURS = 4;
 
@@ -19,22 +19,31 @@ export interface Snapshot {
   stale: boolean;
   settings: InverterSettings | null;
   schedule: OutageSchedule;
+  /** Споживання за годинами (кВт), з власної історії. */
   load: PowerForecast;
+  /** Сонце, на яке план покладається (кВт): прогноз × частка з власної історії. */
   solar: PowerForecast;
-  /** Профіль споживання, щоб не тягнути тиждень історії щоразу. */
-  loadProfile: { date: string; kw: number[] } | null;
+  /** Частка прогнозу сонця на решту сьогодні. */
+  solarFactorToday: number;
+  calibration: Calibration | null;
   warnings: string[];
 }
 
 export interface Cache {
-  loadProfile?: { date: string; kw: number[] } | null;
+  calibration?: Calibration | null;
 }
 
-export async function fetchSolarSafe(warnings: string[]): Promise<PowerForecast> {
-  return fetchSolarForecast().catch((e: Error) => {
-    warnings.push(`Без прогнозу сонця (${e.message}), рахую, що його не буде`);
-    return () => 0;
-  });
+/** Профіль споживання й частка сонця з власної історії станції (раз на добу). */
+async function loadCalibration(deye: Deye, today: string, warnings: string[]): Promise<Calibration> {
+  const dates = Array.from({ length: HISTORY_DAYS }, (_, i) => addDays(today, i - HISTORY_DAYS));
+  const [samples, past] = await Promise.all([
+    deye.samples(dates),
+    fetchPastSolarForecasts(dates[0]!, dates.at(-1)!).catch((e: Error) => {
+      warnings.push(`Не вдалося звірити сонце з минулими прогнозами (${e.message}), беру обережну оцінку`);
+      return null;
+    }),
+  ]);
+  return calibrate(samples, past, today);
 }
 
 export async function snapshot(cache: Cache = {}): Promise<Snapshot> {
@@ -43,24 +52,32 @@ export async function snapshot(cache: Cache = {}): Promise<Snapshot> {
   const warnings: string[] = [];
   const deye = await Deye.connect();
 
-  const cachedProfile = cache.loadProfile ?? null;
-  const profileTask =
-    cachedProfile?.date === today
-      ? Promise.resolve(cachedProfile)
-      : deye
-          .loadSamples(Array.from({ length: 7 }, (_, i) => addDays(today, -i - 1)))
-          .then((samples) => ({ date: today, kw: hourlyLoadProfile(samples) }));
+  const calibrationTask =
+    cache.calibration?.date === today
+      ? Promise.resolve(cache.calibration)
+      : loadCalibration(deye, today, warnings);
 
-  const [current, loadProfile, settings, schedule, solar] = await Promise.all([
+  const [current, calibration, settings, schedule, potential] = await Promise.all([
     deye.now(),
-    profileTask,
+    calibrationTask,
     deye.settings().catch((e: Error) => {
       warnings.push(`Не вдалося прочитати налаштування інвертора: ${e.message}`);
       return null;
     }),
     fetchSchedule(config.outageGroup, today),
-    fetchSolarSafe(warnings),
+    fetchSolarForecast().catch((e: Error) => {
+      warnings.push(`Без прогнозу сонця (${e.message}), рахую, що його не буде`);
+      return null;
+    }),
   ]);
+
+  // Скільки прогноз обіцяв від ранку до зараз — щоб звірити з тим, що панелі вже дали.
+  let forecastSoFar = 0;
+  if (potential) {
+    for (let ts = kyivToEpoch(today); ts < now; ts += HOUR) forecastSoFar += potential(ts) * Math.min(1, (now - ts) / HOUR);
+  }
+  const factorToday = todaySolarFactor(calibration, current.solarTodayKwh, forecastSoFar);
+  const tomorrow = kyivToEpoch(addDays(today, 1));
 
   return {
     now,
@@ -71,9 +88,12 @@ export async function snapshot(cache: Cache = {}): Promise<Snapshot> {
     stale: !current.updatedAt || now - current.updatedAt > 30 * MINUTE,
     settings,
     schedule,
-    load: profileForecast(loadProfile.kw),
-    solar,
-    loadProfile,
+    load: profileForecast(calibration.loadKw),
+    solar: potential
+      ? (ts) => potential(ts) * (ts < tomorrow ? factorToday : calibration.solarLow)
+      : () => 0,
+    solarFactorToday: factorToday,
+    calibration,
     warnings,
   };
 }
@@ -139,7 +159,7 @@ export function planFor(snap: Snapshot, look: Outlook = outlook(snap)): Plan {
     soc: snap.soc,
     outages: look.outages,
     load: (ts) => snap.load(ts) * config.loadMargin + config.idleKw,
-    solar: (ts) => snap.solar(ts) * config.solar.trust,
+    solar: snap.solar,
     battery: { ...config.battery, minSoc: snap.settings?.minSoc ?? config.battery.minSoc },
     reserve: () => floor,
     currentSlots: snap.settings?.touOn ? snap.settings.slots : null,

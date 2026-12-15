@@ -15,7 +15,7 @@ const snap = (over: Partial<Snapshot> = {}, outages = today): Snapshot => ({
     knownUntil: at("2026-12-16", 0),
     longestRecentHours: 4.5,
   },
-  load: () => 0.5, solar: () => 0, loadProfile: null, warnings: [],
+  load: () => 0.5, solar: () => 0, solarFactorToday: 0, calibration: null, warnings: [],
   ...over,
 });
 const fmt = (o: { start: number; end: number }) => `${kyivTime(o.start)}–${kyivTime(o.end)}`;

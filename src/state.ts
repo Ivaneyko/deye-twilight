@@ -1,3 +1,4 @@
+import type { Calibration } from "./calibration.ts";
 import type { TouSlot } from "./planner.ts";
 
 export interface State {
@@ -10,7 +11,8 @@ export interface State {
   scheduleKey: string | null;
   /** Ключ сповіщення -> коли надіслано, щоб не повторювати. */
   alerts: Record<string, number>;
-  loadProfile: { date: string; kw: number[] } | null;
+  /** Калібрування за власною історією (раз на добу). */
+  calibration: Calibration | null;
   lastError: { message: string; at: number } | null;
 }
 
@@ -20,7 +22,7 @@ export const emptyState = (): State => ({
   writes: [],
   scheduleKey: null,
   alerts: {},
-  loadProfile: null,
+  calibration: null,
   lastError: null,
 });
 
