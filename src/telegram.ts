@@ -1,4 +1,45 @@
+import { createHash } from "node:crypto";
+
 export type Notify = (text: string) => Promise<void>;
+
+/**
+ * Секрет вебхука виводимо з токена бота: окрема змінна не потрібна,
+ * а підробити запит без токена не вийде.
+ */
+export function webhookSecret(): string {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) throw new Error("Не задано TELEGRAM_BOT_TOKEN");
+  return createHash("sha256").update(`webhook:${token}`).digest("hex");
+}
+
+export async function setWebhook(url: string): Promise<void> {
+  const res = await fetch(api("setWebhook"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      url,
+      secret_token: webhookSecret(),
+      allowed_updates: ["message"],
+      drop_pending_updates: true,
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const body = (await res.json()) as { ok: boolean; description?: string };
+  if (!body.ok) throw new Error(`Telegram: ${body.description ?? res.status}`);
+  // Підказки команд у меню бота.
+  await fetch(api("setMyCommands"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      commands: [
+        { command: "status", description: "Батарея, світло і наступне відключення" },
+        { command: "stop", description: "Поставити автоматику на паузу" },
+        { command: "start", description: "Увімкнути автоматику" },
+      ],
+    }),
+    signal: AbortSignal.timeout(10_000),
+  });
+}
 
 const api = (method: string) => {
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -24,6 +65,9 @@ export function telegram(): Notify {
 /** Чати, з яких писали боту (для налаштування TELEGRAM_CHAT_ID). */
 export async function recentChats(): Promise<{ id: number; name: string }[]> {
   const res = await fetch(api("getUpdates"), { signal: AbortSignal.timeout(10_000) });
+  if (res.status === 409) {
+    throw new Error("Бот уже працює через вебхук: TELEGRAM_CHAT_ID дивись у .env або на Vercel");
+  }
   if (!res.ok) throw new Error(`Telegram: HTTP ${res.status}`);
   const { result = [] } = (await res.json()) as {
     result?: { message?: { chat: { id: number; first_name?: string; title?: string } } }[];

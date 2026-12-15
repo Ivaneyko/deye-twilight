@@ -6,7 +6,9 @@ import { clock, day, pct, range } from "./format.ts";
 import { fetchSchedule } from "./outages.ts";
 import type { OutageForecast } from "./planner.ts";
 import { runOnce } from "./run.ts";
-import { recentChats, telegram } from "./telegram.ts";
+import { handleCommand } from "./bot.ts";
+import { defaultStore } from "./state.ts";
+import { recentChats, setWebhook, telegram } from "./telegram.ts";
 import { addDays, HOUR, kyivDate, kyivToEpoch, MINUTE } from "./time.ts";
 import { buildTable, desiredLevels, formatTable } from "./tou.ts";
 
@@ -117,7 +119,13 @@ async function stats() {
   );
 }
 
-async function setupTelegram() {
+async function setupTelegram(webhookUrl: string | undefined) {
+  if (webhookUrl) {
+    const url = new URL("/api/telegram", webhookUrl).href;
+    await setWebhook(url);
+    console.log(`Вебхук встановлено: ${url}\nТепер команди бота обробляє Vercel.`);
+    return;
+  }
   const chats = await recentChats();
   if (!chats.length) {
     console.log("Боту ще ніхто не писав. Надішли йому /start у Telegram і запусти команду ще раз.");
@@ -142,7 +150,11 @@ try {
   });
   const command = positionals[0] ?? "plan";
   if (command === "stats") await stats();
-  else if (command === "telegram") await setupTelegram();
+  else if (command === "telegram") await setupTelegram(positionals[1]);
+  else if (command === "bot") {
+    // Локальна перевірка команд бота: bun run bot /status
+    console.log(await handleCommand(positionals[1] ?? "", { store: defaultStore(), snapshot: () => snapshot() }));
+  }
   else if (command === "tick") await runTick(values.print ?? false);
   else if (command === "plan") await plan(values);
   else throw new Error(`Невідома команда: ${command}`);

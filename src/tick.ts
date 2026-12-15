@@ -11,7 +11,11 @@ const DAY = 24 * 3600_000;
  * Чиста функція над знімком і станом, щоб її можна було тестувати.
  * Пробний режим: таблицю лише пропонуємо, в інвертор нічого не пишемо.
  */
-export function tick(snap: Snapshot, state: State): { state: State; messages: string[] } {
+export function tick(
+  snap: Snapshot,
+  state: State,
+  paused = false,
+): { state: State; messages: string[] } {
   const next: State = structuredClone(state);
   next.loadProfile = snap.loadProfile;
   const messages: string[] = [];
@@ -53,8 +57,9 @@ export function tick(snap: Snapshot, state: State): { state: State; messages: st
     }
   }
 
+  // На паузі сповіщення лишаються, а таблицю не чіпаємо.
   const levels = desiredLevels(plan.goals, snap.now, config.battery.emergencySoc);
-  const reason = updateReason(next.table, levels, snap.now);
+  const reason = paused ? null : updateReason(next.table, levels, snap.now);
   if (reason) {
     const table = buildTable(levels, snap.now);
     next.table = table;

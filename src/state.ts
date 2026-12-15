@@ -21,9 +21,16 @@ export const emptyState = (): State => ({
 export interface Store {
   load(): Promise<State>;
   save(state: State): Promise<void>;
+  /**
+   * Пауза зберігається окремо від стану: бот і запуск за розкладом можуть
+   * працювати одночасно, і запис стану одним не має затерти /stop від іншого.
+   */
+  isPaused(): Promise<boolean>;
+  setPaused(paused: boolean): Promise<void>;
 }
 
 const KEY = "deye-twilight:state";
+const PAUSED_KEY = "deye-twilight:paused";
 
 /** Upstash Redis через REST: на Vercel файлову систему між запусками не зберегти. */
 export function redisStore(url: string, token: string): Store {
@@ -45,11 +52,23 @@ export function redisStore(url: string, token: string): Store {
     async save(state) {
       await call(["SET", KEY, JSON.stringify(state)]);
     },
+    async isPaused() {
+      return (await call(["GET", PAUSED_KEY])) === "1";
+    },
+    async setPaused(paused) {
+      await call(paused ? ["SET", PAUSED_KEY, "1"] : ["DEL", PAUSED_KEY]);
+    },
   };
 }
 
 export function fileStore(path: string): Store {
+  const pausedFile = Bun.file(`${path}.paused`);
   return {
+    isPaused: () => pausedFile.exists(),
+    async setPaused(paused) {
+      if (paused) await Bun.write(pausedFile, "1");
+      else if (await pausedFile.exists()) await pausedFile.delete();
+    },
     async load() {
       const file = Bun.file(path);
       return (await file.exists()) ? { ...emptyState(), ...(await file.json()) } : emptyState();

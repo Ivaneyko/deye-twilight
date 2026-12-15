@@ -8,7 +8,8 @@
     "tick": "bun src/cli.ts tick",
     "telegram": "bun src/cli.ts telegram",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "bot": "bun src/cli.ts bot"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

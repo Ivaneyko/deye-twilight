@@ -2,6 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "bunVersion": "1.x",
   "functions": {
+    "api/telegram.ts": {
+      "maxDuration": 60
+    },
     "api/tick.ts": {
       "maxDuration": 120,
       "experimentalTriggers": [{ "type": "schedule/v1beta" }]
