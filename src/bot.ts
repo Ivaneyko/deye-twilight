@@ -1,7 +1,7 @@
 import { config } from "./config.ts";
 import { applyTable, type Apply } from "./control.ts";
 import { dashboardToken, LINK_DAYS } from "./dashboard/auth.ts";
-import { outlook, planFor, type Cache, type Snapshot, type SnapshotOptions } from "./engine.ts";
+import { calibrationWindow, outlook, planFor, type Cache, type Snapshot, type SnapshotOptions } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import { addDays, HOUR, kyivDate, kyivToEpoch } from "./time.ts";
 import type { State, Store } from "./state.ts";
@@ -98,9 +98,14 @@ export function statusText(snap: Snapshot, paused: boolean, state: State, live: 
           `як найважче за останні тижні: ${esc(look.assumedLabel)}.`,
         `На той час у батареї буде ~${pct(possible.socStart)} — ${ok}`,
       );
-      if (possible.socStart < snap.soc - 5) {
-        lines.push("До того будинок братиме енергію з батареї, щоб менше купувати з мережі.");
-      }
+    }
+    const cal = calibrationWindow(snap);
+    if (cal && now < cal.chargeUntil) {
+      lines.push(
+        "",
+        `🔄 Калібрування батареї (раз на тиждень): ${now < cal.chargeFrom ? `з ${clock(cal.dischargeFrom)} вона віддає енергію в будинок до ~${cal.lowSoc}%, ` : ""}` +
+          `з ${clock(cal.chargeFrom)} до ${clock(cal.chargeUntil)} заряджається до 100% — щоб правильно показувала заряд.`,
+      );
     }
     const charge = plan.windows.find((w) => w.chargeStart !== null);
     if (charge) {
@@ -134,9 +139,11 @@ export function inverterText(snap: Snapshot, state: State, live: boolean): strin
   const s = snap.settings;
   const lines = [
     "🗓 <b>Налаштування інвертора</b>",
-    "Поки є світло, інвертор тримає батарею щонайменше на рівні:",
+    "Що робить батарея, поки є світло:",
     `<pre>${esc(formatTable(s.slots))}</pre>`,
-    "Нижче цього рівня — дозаряджає від мережі, вище — віддає зайве в будинок.",
+    "• <b>тримати заряд</b> — батарея нічого не віддає в будинок, він живе від сонця й мережі; сонце її дозаряджає",
+    "• <b>не нижче X%</b> — якщо заряд нижчий, дозаряджає від мережі; якщо вищий — віддає зайве в будинок",
+    "• <b>віддати в будинок до X%</b> — калібрування раз на тиждень, щоб батарея правильно показувала заряд",
     `Без світла будинок живе від батареї до мінімуму ${s.minSoc}%.`,
     `Струм заряду від мережі: ${s.gridChargeAmps} А.`,
   ];

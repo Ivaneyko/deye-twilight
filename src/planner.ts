@@ -20,6 +20,15 @@ export interface PlanInput {
   reserve: (ts: number) => number;
   /** Поточна таблиця Time of Use; без неї прогноз `current` не рахуємо. */
   currentSlots: TouSlot[] | null;
+  /** Калібрувальний цикл: розряд у будинок до lowSoc, потім заряд до 100%. */
+  calibration?: CalibrationWindow | null;
+}
+
+export interface CalibrationWindow {
+  dischargeFrom: number;
+  chargeFrom: number;
+  chargeUntil: number;
+  lowSoc: number;
 }
 
 export interface TouSlot {
@@ -51,10 +60,23 @@ export interface GridWindow extends Interval {
   chargeEnd: number | null;
 }
 
-/** Рівень, який план тримає на кроці; null — відключення. */
+/**
+ * Що план хоче від інвертора на кроці, у термінах Time of Use:
+ * - grid=true, soc=X — дозарядити від мережі до X (і не розряджати нижче);
+ * - grid=false, soc=100 — тримати заряд: не віддавати в будинок, сонце дозаряджає;
+ * - grid=false, soc=X<100 — розряджати в будинок до X (калібрування).
+ * floor — нижче цього заряд не можна опускати (потрібен для відключень попереду).
+ */
+export interface Level {
+  soc: number;
+  grid: boolean;
+  floor: number;
+}
+
+/** Рівень на кроці; null — відключення (таблиця тоді ні на що не впливає). */
 export interface Goal {
   ts: number;
-  soc: number | null;
+  level: Level | null;
 }
 
 export interface Plan {
@@ -78,10 +100,12 @@ export interface Plan {
  * батареї, доки вона не опуститься до рівня, заданого в Time of Use. Нижче нього
  * батарея заряджається від мережі, а на ньому — тримається.
  *
- * Політика плану: поки світло є, батарея тримає рівень, потрібний для наступних
- * відключень, а будинок живиться від мережі. Те, що понад цей рівень (наприклад,
- * від сонця), іде в будинок — це не доведеться купувати. Нижче рівня батарею в
- * будинок не розряджаємо: ці кВт·год довелося б докупити з втратами ~15%.
+ * Політика плану (тариф єдиний, тож мережа → батарея → будинок — це лише ~17% втрат):
+ * поки світло є, батарея — запас. Вона не віддає енергію в будинок; будинок живе
+ * від сонця й мережі, а сонячний лишок дозаряджає батарею безкоштовно. Від мережі
+ * дозаряджаємо лише до рівня, потрібного для відключень попереду.
+ * Раз на тиждень — калібрувальний цикл (розряд до ~30% і заряд до 100%), щоб
+ * BMS правильно рахувала заряд: узимку без повних циклів показник «пливе».
  */
 export function makePlan(input: PlanInput): Plan {
   const { battery: b, now, until } = input;
@@ -136,7 +160,7 @@ export function makePlan(input: PlanInput): Plan {
           emptyAt: null,
         };
         for (; i < end; i++) {
-          goals.push({ ts: steps[i]!.ts, soc: null });
+          goals.push({ ts: steps[i]!.ts, level: null });
           trajectory.push({ ts: steps[i]!.ts, soc: toSoc(kwh) });
           const next = kwh + passiveDelta(steps[i]!);
           if (next < minKwh - 1e-6 && passiveDelta(steps[i]!) < 0) f.emptyAt ??= steps[i]!.ts;
@@ -166,20 +190,33 @@ export function makePlan(input: PlanInput): Plan {
         const delta = passiveDelta(s);
         solarAhead -= Math.max(0, delta);
 
-        let goal = Math.max(target - solarAhead, reserveKwh(s.ts));
-        let charging = true;
+        let goal: number;
+        let charging: boolean;
+        const floor = Math.max(needed[i]!, reserveKwh(s.ts));
+        const cal = input.calibration;
         if (mode === "current") {
           const slot = slotAt(input.currentSlots!, s.ts);
           charging = slot.gridCharge;
           goal = Math.max(minKwh, toKwh(slot.soc));
+        } else if (cal && s.ts >= cal.dischargeFrom && s.ts < cal.chargeFrom) {
+          goal = Math.max(toKwh(cal.lowSoc), floor); // калібрування: віддати в будинок
+          charging = false;
+        } else if (cal && s.ts >= cal.chargeFrom && s.ts < cal.chargeUntil) {
+          goal = b.capacityKwh; // калібрування: зарядити до 100%
+          charging = true;
+        } else {
+          const want = Math.max(target - solarAhead, reserveKwh(s.ts));
+          charging = kwh < want - 1e-6;
+          goal = charging ? want : b.capacityKwh; // інакше — тримати заряд
         }
-        goals.push({ ts: s.ts, soc: toSoc(goal) });
+        goals.push({ ts: s.ts, level: { soc: toSoc(goal), grid: charging, floor: toSoc(floor) } });
         trajectory.push({ ts: s.ts, soc: toSoc(kwh) });
 
         if (delta >= 0) kwh = Math.min(b.capacityKwh, kwh + delta);
         else if (kwh > goal) kwh = Math.max(goal, kwh + delta);
         const add = charging ? Math.min(maxStepCharge - Math.max(0, delta), goal - kwh) : 0;
         if (add > 1e-9) {
+          w.targetSoc = Math.max(w.targetSoc, toSoc(goal)); // напр. 100% під час калібрування
           kwh += add;
           w.gridKwh += add / b.chargeEfficiency;
           w.chargeStart ??= s.ts;

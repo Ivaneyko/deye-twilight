@@ -20,6 +20,8 @@ export interface Calibration {
   solarTypical: number;
   /** Скільки днів пішло в оцінку сонця. */
   solarDays: number;
+  /** Коли батарея востаннє була повною (≥99%) — для калібрувального циклу. */
+  lastFullAt: number | null;
 }
 
 export const HISTORY_DAYS = 21;
@@ -88,6 +90,7 @@ export function calibrate(samples: Sample[], potential: PowerForecast | null, to
     solarLow: enough ? Math.min(1, quantile(ratios, SOLAR_QUANTILE)) : FALLBACK_SOLAR.low,
     solarTypical: enough ? Math.min(1, quantile(ratios, 0.5)) : FALLBACK_SOLAR.typical,
     solarDays: ratios.length,
+    lastFullAt: samples.findLast((s) => (s.soc ?? 0) >= 99)?.ts ?? null,
   };
 }
 

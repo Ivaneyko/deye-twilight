@@ -70,13 +70,32 @@ test("відключення вже триває", () => {
   expect(p.planned[0]!.socEnd).toBeCloseTo(30);
 });
 
-test("поки світло є, зайве понад план іде в будинок, далі рівень тримається", () => {
-  // Відключення 4 год по 1 кВт потребує 20% + 40% = 60%.
+test("поки світло є, батарея тримає заряд і не віддає його в будинок", () => {
   const p = run({ soc: 90 });
-  expect(p.planned[0]!.socStart).toBeCloseTo(60);
+  expect(p.planned[0]!.socStart).toBeCloseTo(90);
   expect(p.windows[0]!.gridKwh).toBeCloseTo(0);
-  // Поточні налаштування (20%) розряджали б далі: 90 - 4 год по 10% = 50.
+  expect(p.goals[0]!.level).toMatchObject({ soc: 100, grid: false });
+  // Поточні налаштування (20%) розряджали б: 90 - 4 год по 10% = 50.
   expect(p.current![0]!.socStart).toBeCloseTo(50);
+});
+
+test("від мережі дозаряджає лише до потрібного, далі тримає", () => {
+  const p = run({ soc: 30 });
+  expect(p.planned[0]!.socStart).toBeCloseTo(60);
+  expect(p.goals[0]!.level).toMatchObject({ grid: true });
+  expect(p.goals.at(-1)!.level).toMatchObject({ soc: 100, grid: false });
+});
+
+test("калібрування: віддає в будинок до 30%, потім заряджає до 100%", () => {
+  const p = run({
+    soc: 80,
+    outages: [],
+    until: 12 * HOUR,
+    calibration: { dischargeFrom: 0, chargeFrom: 4 * HOUR, chargeUntil: 12 * HOUR, lowSoc: 30 },
+  });
+  const at = (h: number) => p.trajectory.find((t) => t.ts === h * HOUR)!.soc;
+  expect(at(4)).toBeCloseTo(40); // 80% - 4 год по 10%
+  expect(at(12)).toBeGreaterThan(99); // 8 год заряду по ~20%
 });
 
 test("рівень, якого чекає сонце, з мережі не набирає", () => {

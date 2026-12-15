@@ -123,14 +123,13 @@ test("/status пояснює можливе відключення і чому �
   const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => snap(), live: true });
   expect(text).toContain("Графік на завтра ще не опублікували");
   expect(text).toContain("одразу після 00:00");
-  expect(text).toContain("щоб менше купувати з мережі");
   expect(text).toContain("сьогодні 12:30–15:00");
   expect(text).not.toContain("<pre>"); // таблиця — у /inverter
 });
 
 test("/inverter показує таблицю й пояснює, як її читати", async () => {
   const text = await handleCommand("/inverter", { store: memoryStore(), snapshot: async () => snap(), live: true, role: "viewer" });
-  expect(text).toContain("<pre>01:00–01:00  60%</pre>");
+  expect(text).toContain("<pre>01:00–01:00  не нижче 60%</pre>");
   expect(text).toContain("мінімуму 25%");
 });
 

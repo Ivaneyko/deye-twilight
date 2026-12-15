@@ -1,4 +1,4 @@
-import { slotAt, type Goal, type TouSlot } from "./planner.ts";
+import { slotAt, type Goal, type Level, type TouSlot } from "./planner.ts";
 import { kyivTime, MINUTE } from "./time.ts";
 
 export const SLOTS = 6;
@@ -14,65 +14,80 @@ const CHECK_STEPS = (20 * 60) / 5;
 /** Рівень для таблиці: кратний 5% і з округленням угору, щоб не недозаряджати. */
 export const quantize = (soc: number) => Math.min(100, Math.ceil((soc - 1e-6) / 5) * 5);
 
+const roundLevel = (l: Level): Level => ({ soc: quantize(l.soc), grid: l.grid, floor: quantize(l.floor) });
+const sameLevel = (a: Level, b: Level) => a.soc === b.soc && a.grid === b.grid;
+
 /**
  * Бажаний рівень на кожен 5-хвилинний крок наступної доби.
  * null — відключення: тоді таблиця ні на що не впливає (перевірено за історією),
- * тож значення можна обрати будь-яке. За межами плану — fallback.
+ * тож значення можна обрати будь-яке. За межами плану — дозаряд до fallback.
  */
-export function desiredLevels(
-  goals: Goal[],
-  now: number,
-  fallback: (ts: number) => number,
-): (number | null)[] {
-  const byTs = new Map(goals.map((g) => [g.ts, g.soc]));
+export function desiredLevels(goals: Goal[], now: number, fallback: (ts: number) => number): (Level | null)[] {
+  const byTs = new Map(goals.map((g) => [g.ts, g.level]));
   return Array.from({ length: DAY_STEPS }, (_, i) => {
     const ts = now + i * STEP;
-    if (!byTs.has(ts)) return quantize(fallback(ts)); // поза відомим графіком
-    const soc = byTs.get(ts)!;
-    return soc === null ? null : quantize(soc);
+    if (!byTs.has(ts)) return roundLevel({ soc: fallback(ts), grid: true, floor: fallback(ts) });
+    const level = byTs.get(ts)!;
+    return level === null ? null : roundLevel(level);
   });
 }
 
 interface Segment {
   start: number;
   len: number;
-  soc: number | null;
+  level: Level | null;
 }
 
-/** Стискає добовий план у 6 проміжків, не опускаючи жодного рівня нижче потрібного. */
-export function buildTable(levels: (number | null)[], now: number): TouSlot[] {
-  let segs: Segment[] = [];
-  levels.forEach((soc, i) => {
+/**
+ * Безпечне об'єднання двох сусідніх проміжків в один: жоден не втрачає захисту.
+ * Якщо хоч один дозаряджає — разом дозаряджаємо до рівня, не нижчого за обидва
+ * «не нижче». Інакше — вищий рівень (тримати сильніше за розряд).
+ */
+function mergeLevels(a: Level, b: Level): Level {
+  const floor = Math.max(a.floor, b.floor);
+  if (a.grid || b.grid) {
+    const charge = Math.max(...[a, b].filter((l) => l.grid).map((l) => l.soc), floor);
+    return { soc: charge, grid: true, floor };
+  }
+  return { soc: Math.max(a.soc, b.soc), grid: false, floor };
+}
+
+/** Наскільки зміниться поведінка, якщо проміжок отримає інший рівень. */
+const changeCost = (s: Segment, to: Level) =>
+  sameLevel(s.level!, to) ? 0 : s.len * (s.level!.grid !== to.grid ? 100 : Math.abs(s.level!.soc - to.soc));
+
+/** Стискає добовий план у 6 проміжків, не послаблюючи жодного захисту. */
+export function buildTable(levels: (Level | null)[], now: number): TouSlot[] {
+  const segs: Segment[] = [];
+  levels.forEach((level, i) => {
     const last = segs.at(-1);
-    if (last && last.soc === soc) last.len++;
-    else segs.push({ start: i, len: 1, soc });
+    const same = last && (last.level === null ? level === null : level !== null && sameLevel(last.level, level));
+    if (same) {
+      last.len++;
+      if (last.level && level) last.level.floor = Math.max(last.level.floor, level.floor);
+    } else segs.push({ start: i, len: 1, level: level && { ...level } });
   });
 
   // Під час відключення ставимо рівень наступного вікна зі світлом:
   // якщо світло дадуть раніше, інвертор одразу почне готуватися до нього.
-  const known = segs.filter((s) => s.soc !== null);
-  if (!known.length) throw new Error("У плані немає жодного кроку зі світлом");
+  if (!segs.some((s) => s.level !== null)) throw new Error("У плані немає жодного кроку зі світлом");
   segs.forEach((s, i) => {
-    if (s.soc !== null) return;
-    for (let k = 1; k <= segs.length; k++) {
+    for (let k = 1; s.level === null && k <= segs.length; k++) {
       const next = segs[(i + k) % segs.length]!;
-      if (next.soc !== null) {
-        s.soc = next.soc;
-        break;
-      }
+      if (next.level !== null) s.level = { ...next.level };
     }
   });
 
   const merge = (i: number) => {
     const j = (i + 1) % segs.length;
     const a = segs[i]!;
+    a.level = mergeLevels(a.level!, segs[j]!.level!);
     a.len += segs[j]!.len;
-    a.soc = Math.max(a.soc!, segs[j]!.soc!);
     segs.splice(j, 1);
   };
   // Таблиця циклічна: останній проміжок триває до першого наступного дня.
   for (let i = 0; i < segs.length && segs.length > 1; ) {
-    if (segs[i]!.soc === segs[(i + 1) % segs.length]!.soc) merge(i);
+    if (sameLevel(segs[i]!.level!, segs[(i + 1) % segs.length]!.level!)) merge(i);
     else i++;
   }
 
@@ -82,8 +97,8 @@ export function buildTable(levels: (number | null)[], now: number): TouSlot[] {
     for (let i = 0; i < segs.length; i++) {
       const a = segs[i]!;
       const b = segs[(i + 1) % segs.length]!;
-      const top = Math.max(a.soc!, b.soc!);
-      const cost = a.len * (top - a.soc!) + b.len * (top - b.soc!);
+      const m = mergeLevels(a.level!, b.level!);
+      const cost = changeCost(a, m) + changeCost(b, m);
       if (cost < bestCost) [best, bestCost] = [i, cost];
     }
     merge(best);
@@ -94,43 +109,44 @@ export function buildTable(levels: (number | null)[], now: number): TouSlot[] {
     const i = segs.reduce((m, s, k) => (s.len > segs[m]!.len ? k : m), 0);
     const s = segs[i]!;
     const half = Math.floor(s.len / 2);
-    segs.splice(i + 1, 0, { start: (s.start + half) % DAY_STEPS, len: s.len - half, soc: s.soc });
+    segs.splice(i + 1, 0, { start: (s.start + half) % DAY_STEPS, len: s.len - half, level: { ...s.level! } });
     s.len = half;
   }
 
   return segs
-    .map((s) => ({ time: kyivTime(now + s.start * STEP), soc: s.soc!, gridCharge: true }))
+    .map((s) => ({ time: kyivTime(now + s.start * STEP), soc: s.level!.soc, gridCharge: s.level!.grid }))
     .sort((a, b) => a.time.localeCompare(b.time));
 }
 
 export interface UpdateReason {
-  /** unsafe — рівень нижчий за потрібний, писати без затримки. */
+  /** unsafe — заряд може опинитися нижче потрібного, писати без затримки. */
   kind: "initial" | "unsafe" | "waste";
   text: string;
 }
 
 /**
- * Чи варто переписувати таблицю. Причина, якщо так:
- * - десь рівень нижчий за потрібний (небезпечно);
- * - або понад годину він вищий на 10+ пунктів (зайві гроші).
+ * Чи варто переписувати таблицю:
+ * - unsafe: проміжок дозволяє розряд нижче потрібного, або треба дозаряд, а його немає;
+ * - waste: понад годину таблиця поводиться не так, як план (зайвий розряд чи заряд).
  */
-export function updateReason(
-  current: TouSlot[] | null,
-  levels: (number | null)[],
-  now: number,
-): UpdateReason | null {
+export function updateReason(current: TouSlot[] | null, levels: (Level | null)[], now: number): UpdateReason | null {
   if (!current?.length) return { kind: "initial", text: "таблиці ще немає" };
-  let wasteSteps = 0;
+  let differentSteps = 0;
   for (let i = 0; i < Math.min(levels.length, CHECK_STEPS); i++) {
     const want = levels[i];
-    if (want == null) continue;
+    if (!want) continue;
     const ts = now + i * STEP;
-    const have = slotAt(current, ts).soc;
-    if (have < want) return { kind: "unsafe", text: `о ${kyivTime(ts)} потрібно ${want}%, а стоїть ${have}%` };
-    if (have - want >= 10) wasteSteps++;
+    const slot = slotAt(current, ts);
+    if (slot.soc < want.floor) {
+      return { kind: "unsafe", text: `о ${kyivTime(ts)} батарея може розрядитися нижче потрібних ${want.floor}%` };
+    }
+    if (want.grid && !(slot.gridCharge && slot.soc >= want.soc)) {
+      return { kind: "unsafe", text: `о ${kyivTime(ts)} треба дозарядити до ${want.soc}%` };
+    }
+    if (slot.soc !== want.soc || slot.gridCharge !== want.grid) differentSteps++;
   }
-  if (wasteSteps >= 12) {
-    return { kind: "waste", text: `понад ${Math.round((wasteSteps * 5) / 60)} год рівень вищий, ніж потрібно` };
+  if (differentSteps >= 12) {
+    return { kind: "waste", text: `понад ${Math.round((differentSteps * 5) / 60)} год таблиця не така, як план` };
   }
   return null;
 }
@@ -152,12 +168,13 @@ export function validateTable(slots: TouSlot[], minSoc: number): void {
 }
 
 export const sameTable = (a: TouSlot[], b: TouSlot[]) => {
-  const key = (t: TouSlot[]) =>
-    t.map((s) => `${s.time}=${s.soc}=${s.gridCharge}`).toSorted().join();
+  const key = (t: TouSlot[]) => t.map((s) => `${s.time}=${s.soc}=${s.gridCharge}`).toSorted().join();
   return key(a) === key(b);
 };
 
+/** Що робить проміжок, людською мовою. */
+export const slotLabel = (s: TouSlot) =>
+  s.gridCharge ? `не нижче ${s.soc}%` : s.soc >= 100 ? "тримати заряд" : `віддати в будинок до ${s.soc}%`;
+
 export const formatTable = (slots: TouSlot[]) =>
-  slots
-    .map((s, i) => `${s.time}–${slots[(i + 1) % slots.length]!.time}  ${s.soc}%`)
-    .join("\n");
+  slots.map((s, i) => `${s.time}–${slots[(i + 1) % slots.length]!.time}  ${slotLabel(s)}`).join("\n");
