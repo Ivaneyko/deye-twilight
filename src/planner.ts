@@ -73,6 +73,8 @@ export interface Goal {
 export interface Plan {
   /** Що буде з поточними налаштуваннями інвертора. */
   current: OutageForecast[] | null;
+  /** Заряд (%) у момент ts з поточними налаштуваннями інвертора. */
+  currentSocAt: ((ts: number) => number | undefined) | null;
   planned: OutageForecast[];
   windows: GridWindow[];
   goals: Goal[];
@@ -223,8 +225,11 @@ export function makePlan(input: PlanInput): Plan {
   };
 
   const planned = simulate("planned");
+  const current = input.currentSlots?.length ? simulate("current") : null;
+  const currentSoc = current && new Map(current.trajectory.map((t) => [t.ts, t.soc]));
   return {
-    current: input.currentSlots?.length ? simulate("current").forecasts : null,
+    current: current?.forecasts ?? null,
+    currentSocAt: currentSoc && ((ts) => currentSoc.get(ts)),
     planned: planned.forecasts,
     windows: planned.windows,
     goals: planned.goals,

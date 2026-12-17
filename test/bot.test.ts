@@ -155,3 +155,11 @@ test("кнопки під /status: оновити, дашборд з робоч�
   expect(kb[0]![1]!.url).toStartWith("https://x.app/api/dashboard?t=");
   expect(kb[1]![0]!.callback_data).toBe("inverter");
 });
+
+test("/status: час роботи батареї з урахуванням сонця", async () => {
+  const status = async (loadKwNow: number, solarKwNow: number) =>
+    handleCommand("/status", { store: memoryStore(), snapshot: async () => ({ ...snap(), soc: 100, loadKwNow, solarKwNow }), live: false });
+  expect(await status(2.31, 2.4)).toContain("сонце зараз покриває все споживання, батарея не витрачається");
+  // 75% від 16 кВт·год = 12 кВт·год на 1,5 кВт (3 - 1,5 від сонця) — близько 8 год.
+  expect(await status(3, 1.5)).toContain("з таким споживанням (за вирахуванням сонця) батареї вистачить на ~7 год");
+});

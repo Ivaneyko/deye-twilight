@@ -76,6 +76,16 @@ test("коли переписувати таблицю", () => {
 test("розряд нижче потрібного — небезпечно", () => {
   const table = buildTable(day([0, 1440, drain(30)]), now);
   expect(updateReason(table, day([0, 1440, hold(50)]), now)?.kind).toBe("unsafe");
+  // З поточною таблицею батарея опуститься до 45% — небезпечно, з поясненням.
+  const low = updateReason(table, day([0, 1440, hold(50)]), now, () => 45);
+  expect(low).toMatchObject({ kind: "unsafe" });
+  expect(low!.text).toContain("з поточною таблицею буде ~45%");
+});
+
+test("низький рівень у таблиці, до якого батарея не встигне сісти, — не небезпека", () => {
+  // Таблиця дозволяє розряд до 30%, план хоче не нижче 50%, але батарея повна й не сяде.
+  const table = buildTable(day([0, 1440, drain(30)]), now);
+  expect(updateReason(table, day([0, 1440, hold(50)]), now, () => 100)?.kind).not.toBe("unsafe");
 });
 
 test("ігнорує відключення при порівнянні", () => {

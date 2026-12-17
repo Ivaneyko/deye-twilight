@@ -151,7 +151,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   const current = live ? (snap.settings?.slots ?? null) : next.table;
   let write: TickResult["write"] = null;
   const canCompare = !live || snap.settings !== null;
-  const reason = paused || !canCompare ? null : updateReason(current, levels, snap.now);
+  const reason = paused || !canCompare ? null : updateReason(current, levels, snap.now, live ? plan.currentSocAt : null);
   const lastWrite = next.writes.at(-1) ?? 0;
   const tooSoon = live && reason?.kind !== "unsafe" && snap.now - lastWrite < config.minWriteGapMs;
 

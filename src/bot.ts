@@ -62,8 +62,15 @@ export function statusText(snap: Snapshot, paused: boolean, state: State, live: 
   lines.push(`🔋 <b>${pct(snap.soc)}</b>  ·  ${grid}`);
   const load = snap.loadKwNow ?? 0;
   lines.push(`🏠 Будинок зараз споживає <b>${n(load, 2)} кВт</b>`);
-  const runtime = duration(runtimeMs(snap.soc, minSoc, load));
-  lines.push(`      з таким споживанням батареї вистачить на ${runtime.startsWith("понад") ? runtime : `~${runtime}`}`);
+  // Що бере з батареї: споживання мінус те, що зараз покриває сонце.
+  const fromBattery = load - (snap.solarKwNow ?? 0);
+  if (fromBattery <= 0.05) {
+    lines.push("      сонце зараз покриває все споживання, батарея не витрачається");
+  } else {
+    const runtime = duration(runtimeMs(snap.soc, minSoc, fromBattery));
+    const covered = (snap.solarKwNow ?? 0) >= 0.05 ? " (за вирахуванням сонця)" : "";
+    lines.push(`      з таким споживанням${covered} батареї вистачить на ${runtime.startsWith("понад") ? runtime : `~${runtime}`}`);
+  }
 
   // Сонце: зараз, від ранку (лічильник інвертора) і скільки обережно чекаємо до вечора.
   const tomorrow = kyivToEpoch(addDays(kyivDate(now), 1));

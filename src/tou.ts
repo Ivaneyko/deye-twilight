@@ -126,10 +126,17 @@ export interface UpdateReason {
 
 /**
  * Чи варто переписувати таблицю:
- * - unsafe: проміжок дозволяє розряд нижче потрібного, або треба дозаряд, а його немає;
+ * - unsafe: з поточною таблицею заряд опуститься нижче потрібного, або треба дозаряд, а його немає;
  * - waste: понад годину таблиця поводиться не так, як план (зайвий розряд чи заряд).
+ * socAt — прогноз заряду з поточною таблицею: низький рівень у таблиці не страшний,
+ * якщо батарея до нього не встигне розрядитися (напр. 100% за пів години до 35% не сяде).
  */
-export function updateReason(current: TouSlot[] | null, levels: (Level | null)[], now: number): UpdateReason | null {
+export function updateReason(
+  current: TouSlot[] | null,
+  levels: (Level | null)[],
+  now: number,
+  socAt?: ((ts: number) => number | undefined) | null,
+): UpdateReason | null {
   if (!current?.length) return { kind: "initial", text: "таблиці ще немає" };
   let differentSteps = 0;
   for (let i = 0; i < Math.min(levels.length, CHECK_STEPS); i++) {
@@ -137,8 +144,10 @@ export function updateReason(current: TouSlot[] | null, levels: (Level | null)[]
     if (!want) continue;
     const ts = now + i * STEP;
     const slot = slotAt(current, ts);
-    if (slot.soc < want.floor) {
-      return { kind: "unsafe", text: `о ${kyivTime(ts)} батарея може розрядитися нижче потрібних ${want.floor}%` };
+    const expected = socAt?.(ts);
+    if (slot.soc < want.floor && (expected === undefined || expected < want.floor - 0.5)) {
+      const was = expected === undefined ? "" : ` (з поточною таблицею буде ~${Math.round(expected)}%)`;
+      return { kind: "unsafe", text: `о ${kyivTime(ts)} заряд опуститься нижче потрібних ${want.floor}%${was}` };
     }
     if (want.grid && !(slot.gridCharge && slot.soc >= want.soc)) {
       return { kind: "unsafe", text: `о ${kyivTime(ts)} треба дозарядити до ${want.soc}%` };
