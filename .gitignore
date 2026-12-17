@@ -6,3 +6,5 @@ node_modules
 .DS_Store
 .state.json
 .state.json.paused
+.env*
+!.env.example

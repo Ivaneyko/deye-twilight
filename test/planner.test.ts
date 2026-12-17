@@ -70,32 +70,31 @@ test("відключення вже триває", () => {
   expect(p.planned[0]!.socEnd).toBeCloseTo(30);
 });
 
-test("поки світло є, батарея тримає заряд і не віддає його в будинок", () => {
+test("поки світло є, батарея віддає в будинок лише те, що не знадобиться на відключення", () => {
   const p = run({ soc: 90 });
-  expect(p.planned[0]!.socStart).toBeCloseTo(90);
+  // На відключення треба 20% + 4 год по 10% = 60%; решту 30% — у будинок замість мережі.
+  expect(p.goals[0]!.level!.grid).toBe(false);
+  expect(p.goals[0]!.level!.soc).toBeCloseTo(60);
+  expect(p.planned[0]!.socStart).toBeCloseTo(60);
+  expect(p.planned[0]!.socEnd).toBeCloseTo(20);
   expect(p.windows[0]!.gridKwh).toBeCloseTo(0);
-  expect(p.goals[0]!.level).toMatchObject({ soc: 100, grid: false });
-  // Поточні налаштування (20%) розряджали б: 90 - 4 год по 10% = 50.
-  expect(p.current![0]!.socStart).toBeCloseTo(50);
 });
 
-test("від мережі дозаряджає лише до потрібного, далі тримає", () => {
+test("сонячний лишок перед відключенням: розряджає глибше, сонце дозарядить", () => {
+  // 0–2 год сонце дає на 2 кВт більше за споживання: +4 кВт·год до відключення.
+  const p = run({ soc: 90, solar: (ts) => (ts < 2 * HOUR ? 3 : 0) });
+  expect(p.goals[0]!.level!.grid).toBe(false);
+  expect(p.goals[0]!.level!.soc).toBeCloseTo(20);
+  expect(p.planned[0]!.emptyAt).toBeNull();
+  expect(p.windows[0]!.gridKwh).toBeCloseTo(0);
+});
+
+test("від мережі дозаряджає лише до потрібного, після відключень — віддає в будинок", () => {
   const p = run({ soc: 30 });
   expect(p.planned[0]!.socStart).toBeCloseTo(60);
   expect(p.goals[0]!.level).toMatchObject({ grid: true });
-  expect(p.goals.at(-1)!.level).toMatchObject({ soc: 100, grid: false });
-});
-
-test("калібрування: віддає в будинок до 30%, потім заряджає до 100%", () => {
-  const p = run({
-    soc: 80,
-    outages: [],
-    until: 12 * HOUR,
-    calibration: { dischargeFrom: 0, chargeFrom: 4 * HOUR, chargeUntil: 12 * HOUR, lowSoc: 30 },
-  });
-  const at = (h: number) => p.trajectory.find((t) => t.ts === h * HOUR)!.soc;
-  expect(at(4)).toBeCloseTo(40); // 80% - 4 год по 10%
-  expect(at(12)).toBeGreaterThan(99); // 8 год заряду по ~20%
+  expect(p.goals.at(-1)!.level!.grid).toBe(false);
+  expect(p.goals.at(-1)!.level!.soc).toBeCloseTo(20);
 });
 
 test("рівень, якого чекає сонце, з мережі не набирає", () => {

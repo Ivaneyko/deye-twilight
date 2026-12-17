@@ -2,8 +2,8 @@ import { calibrate, HISTORY_DAYS, profileForecast, todaySolarFactor, type Calibr
 import { config } from "./config.ts";
 import { Deye, type InverterSettings } from "./deye.ts";
 import { fetchSchedule, mergeIntervals, type Interval, type OutageSchedule, type Sequence } from "./outages.ts";
-import { makePlan, type CalibrationWindow, type Plan, type PlanInput } from "./planner.ts";
-import { addDays, HOUR, kyivDate, kyivHour, kyivToEpoch, MINUTE } from "./time.ts";
+import { makePlan, type Plan, type PlanInput } from "./planner.ts";
+import { addDays, HOUR, kyivDate, kyivToEpoch, MINUTE } from "./time.ts";
 import { fetchPastSolarForecasts, fetchSolarForecast, type PowerForecast } from "./weather.ts";
 
 const DAY = 24 * HOUR;
@@ -198,30 +198,6 @@ export function describeSequence(sequence: Sequence): string {
 export const floorSoc = (snap: Snapshot) =>
   Math.max(snap.settings?.minSoc ?? config.battery.minSoc, config.battery.emergencySoc ?? 0);
 
-/** Раз на скільки батарея має доходити до 100% (калібрування BMS). */
-const CALIBRATE_EVERY_MS = 7 * DAY;
-const CALIBRATE_LOW_SOC = 30;
-
-/**
- * Калібрувальний цикл, якщо батарея давно не була повною: з 17:00 віддає енергію
- * в будинок до ~30% (не нижче потрібного для відключень), з 23:00 до 07:00 —
- * заряджається до 100%. Після півночі триває вчорашній цикл.
- */
-export function calibrationWindow(snap: Snapshot): CalibrationWindow | null {
-  // Без калібрування за історією (або зі старого кешу без цього поля) не знаємо — не чіпаємо.
-  const known = snap.calibration?.lastFullAt;
-  if (known === undefined && snap.soc < 99) return null;
-  const lastFull = snap.soc >= 99 ? snap.now : known!;
-  if (lastFull !== null && snap.now - lastFull < CALIBRATE_EVERY_MS) return null;
-  const evening = kyivHour(snap.now) < 7 ? addDays(kyivDate(snap.now), -1) : kyivDate(snap.now);
-  return {
-    dischargeFrom: kyivToEpoch(evening, 17 * 60),
-    chargeFrom: kyivToEpoch(evening, 23 * 60),
-    chargeUntil: kyivToEpoch(addDays(evening, 1), 7 * 60),
-    lowSoc: CALIBRATE_LOW_SOC,
-  };
-}
-
 function planInput(snap: Snapshot, outages: Interval[], until: number): PlanInput {
   const floor = floorSoc(snap);
   return {
@@ -234,7 +210,6 @@ function planInput(snap: Snapshot, outages: Interval[], until: number): PlanInpu
     battery: { ...config.battery, minSoc: snap.settings?.minSoc ?? config.battery.minSoc },
     reserve: () => floor,
     currentSlots: snap.settings?.touOn ? snap.settings.slots : null,
-    calibration: calibrationWindow(snap),
   };
 }
 

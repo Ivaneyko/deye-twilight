@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { calibrationWindow, describeSequence, outlook, type Snapshot } from "../src/engine.ts";
+import { describeSequence, outlook, type Snapshot } from "../src/engine.ts";
 import type { Sequence } from "../src/outages.ts";
 import { kyivTime, kyivToEpoch } from "../src/time.ts";
 
@@ -63,19 +63,4 @@ test("з кількох послідовностей готується до н�
 
 test("опис послідовності", () => {
   expect(describeSequence(single(3.5))).toBe("3,5 год");
-});
-
-test("калібрування: лише якщо батарея понад тиждень не була повною", () => {
-  const cal = (lastFullAt: number | null | undefined) =>
-    ({ date: "", loadKw: [], solarLow: 0.1, solarTypical: 0.4, solarDays: 10, lastFullAt }) as never;
-  const now = at("2026-12-15", 16);
-  expect(calibrationWindow(snap({ calibration: cal(now - 2 * 24 * H) }))).toBeNull();
-  const due = calibrationWindow(snap({ calibration: cal(now - 8 * 24 * H) }))!;
-  expect([kyivTime(due.dischargeFrom), kyivTime(due.chargeFrom), kyivTime(due.chargeUntil)]).toEqual(["17:00", "23:00", "07:00"]);
-  expect(calibrationWindow(snap({ calibration: cal(null) }))).not.toBeNull(); // за 21 день жодного разу
-  expect(calibrationWindow(snap({ calibration: cal(undefined) }))).toBeNull(); // старий кеш — не знаємо
-  expect(calibrationWindow(snap({ soc: 100, calibration: cal(null) }))).toBeNull(); // повна зараз
-  // Після півночі триває вчорашній цикл.
-  const night = calibrationWindow(snap({ now: at("2026-12-16", 3), calibration: cal(null) }))!;
-  expect(night.chargeUntil).toBe(at("2026-12-16", 7));
 });

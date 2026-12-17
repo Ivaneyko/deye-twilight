@@ -39,7 +39,7 @@ test("мало днів для оцінки сонця — обережні зн
 });
 
 test("сонце сьогодні — за фактом від ранку, у межах обережна…звична", () => {
-  const cal = { date: "", loadKw: [], solarLow: 0.13, solarTypical: 0.46, solarDays: 15, lastFullAt: null };
+  const cal = { date: "", loadKw: [], solarLow: 0.13, solarTypical: 0.46, solarDays: 15 };
   expect(todaySolarFactor(cal, null, 5)).toBe(0.13);
   expect(todaySolarFactor(cal, 1, 0.2)).toBe(0.13); // прогноз ще нічого не обіцяв
   expect(todaySolarFactor(cal, 0.1, 4)).toBe(0.13); // похмуро

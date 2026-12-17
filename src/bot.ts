@@ -1,7 +1,7 @@
 import { config } from "./config.ts";
 import { applyTable, type Apply } from "./control.ts";
 import { dashboardToken, LINK_DAYS } from "./dashboard/auth.ts";
-import { calibrationWindow, outlook, planFor, type Cache, type Snapshot, type SnapshotOptions } from "./engine.ts";
+import { outlook, planFor, type Cache, type Snapshot, type SnapshotOptions } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import { addDays, HOUR, kyivDate, kyivToEpoch } from "./time.ts";
 import type { State, Store } from "./state.ts";
@@ -99,14 +99,6 @@ export function statusText(snap: Snapshot, paused: boolean, state: State, live: 
         `На той час у батареї буде ~${pct(possible.socStart)} — ${ok}`,
       );
     }
-    const cal = calibrationWindow(snap);
-    if (cal && now < cal.chargeUntil) {
-      lines.push(
-        "",
-        `🔄 Калібрування батареї (раз на тиждень): ${now < cal.chargeFrom ? `з ${clock(cal.dischargeFrom)} вона віддає енергію в будинок до ~${cal.lowSoc}%, ` : ""}` +
-          `з ${clock(cal.chargeFrom)} до ${clock(cal.chargeUntil)} заряджається до 100% — щоб правильно показувала заряд.`,
-      );
-    }
     const charge = plan.windows.find((w) => w.chargeStart !== null);
     if (charge) {
       lines.push(`⚡️ Дозаряджу від мережі ${when(charge.chargeStart!, charge.chargeEnd!, now)} до ${pct(charge.targetSoc)}`);
@@ -143,7 +135,7 @@ export function inverterText(snap: Snapshot, state: State, live: boolean): strin
     `<pre>${esc(formatTable(s.slots))}</pre>`,
     "• <b>тримати заряд</b> — батарея нічого не віддає в будинок, він живе від сонця й мережі; сонце її дозаряджає",
     "• <b>не нижче X%</b> — якщо заряд нижчий, дозаряджає від мережі; якщо вищий — віддає зайве в будинок",
-    "• <b>віддати в будинок до X%</b> — калібрування раз на тиждень, щоб батарея правильно показувала заряд",
+    "• <b>віддати в будинок до X%</b> — будинок живе від сонця й батареї до X% (стільки треба на відключення попереду), далі від мережі; сонце батарею дозаряджає",
     `Без світла будинок живе від батареї до мінімуму ${s.minSoc}%.`,
     `Струм заряду від мережі: ${s.gridChargeAmps} А.`,
   ];
