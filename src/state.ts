@@ -19,6 +19,8 @@ export interface State {
   /** Калібрування за власною історією (раз на добу). */
   calibration: Calibration | null;
   lastError: { message: string; at: number } | null;
+  /** Останній точний запуск (QStash); поки вони йдуть, запасний розклад Vercel пропускає свої. */
+  preciseRunAt: number | null;
 }
 
 export interface LogEntry {
@@ -39,6 +41,7 @@ export const emptyState = (): State => ({
   calibration: null,
   settings: null,
   lastError: null,
+  preciseRunAt: null,
 });
 
 export interface Store {

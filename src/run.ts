@@ -6,6 +6,9 @@ import { formatTable } from "./tou.ts";
 import type { Notify } from "./telegram.ts";
 import { errorMessage, tick } from "./tick.ts";
 
+/** Скільки після точного запуску вважати, що точні запуски працюють (чверть години з запасом). */
+const PRECISE_ALIVE_MS = 20 * 60_000;
+
 /** Спільне для Vercel і локального запуску: стан, дані, крок, запис, повідомлення. */
 export async function runOnce(
   notify: Notify,
@@ -13,7 +16,15 @@ export async function runOnce(
     live = config.live,
     apply = applyTable,
     broadcast = notify,
-  }: { live?: boolean; apply?: Apply; /** Усім (власник і глядачі). */ broadcast?: Notify } = {},
+    trigger,
+  }: {
+    live?: boolean;
+    apply?: Apply;
+    /** Усім (власник і глядачі). */
+    broadcast?: Notify;
+    /** precise — точний запуск (QStash); fallback — розклад Vercel, що зсуває запуски до 15 хв. */
+    trigger?: "precise" | "fallback";
+  } = {},
 ): Promise<string[]> {
   // Помилки налаштування (немає Redis тощо) теж мають дійти в Telegram.
   let store: Store;
@@ -26,6 +37,10 @@ export async function runOnce(
     await notify(`⚠️ Автоматика не може запуститися: ${(e as Error).message}`).catch(() => {});
     throw e;
   }
+  if (trigger === "fallback" && state.preciseRunAt !== null && Date.now() - state.preciseRunAt < PRECISE_ALIVE_MS) {
+    return [];
+  }
+  if (trigger === "precise") state.preciseRunAt = Date.now();
   try {
     const snap = await snapshot(state);
     const result = tick(snap, state, { paused, live });
@@ -62,6 +77,7 @@ export async function runOnce(
     }
 
     for (const text of messages) await notify(text);
+    if (result.scheduleNews) await broadcast(result.scheduleNews, { html: true });
     for (const text of result.broadcast) await broadcast(text);
     await store.save(result.state);
     return messages;

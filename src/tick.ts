@@ -2,9 +2,10 @@ import { config } from "./config.ts";
 import { floorSoc, outlook, planFor, type Snapshot } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import type { TouSlot } from "./planner.ts";
+import { scheduleKeyOf, scheduleNews } from "./scheduleNews.ts";
 import { duration } from "./words.ts";
 
-const REMIND_BEFORE_MS = 45 * 60_000;
+const REMIND_BEFORE_MS = 60 * 60_000;
 import type { State } from "./state.ts";
 import { buildTable, desiredLevels, formatTable, updateReason } from "./tou.ts";
 
@@ -21,6 +22,8 @@ export interface TickResult {
   messages: string[];
   /** Повідомлення для всіх (власник і глядачі): нагадування перед відключенням. */
   broadcast: string[];
+  /** Зміни в графіку відключень, для всіх; розмітка Telegram HTML. */
+  scheduleNews: string | null;
   /** Що записати в інвертор; запис і повідомлення про нього робить run.ts. */
   write: { table: TouSlot[]; summary: string; reason: string } | null;
 }
@@ -42,15 +45,10 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   };
 
   // Графік черги змінився.
-  const scheduleKey = JSON.stringify(snap.schedule.days.map((d) => [d.date, d.outages]));
+  const scheduleKey = scheduleKeyOf(snap.schedule.days);
+  let news: string | null = null;
   if (scheduleKey !== next.scheduleKey) {
-    const lines = snap.schedule.days.map((d) => {
-      const list = d.outages.map((o) => `${clock(o.start)}–${clock(o.end, true)}`).join(", ");
-      return `${day(d.outages[0]?.start ?? snap.now)}: ${list || "без відключень"}`;
-    });
-    if (next.scheduleKey !== null || lines.length) {
-      messages.push(`📅 Графік черги ${config.outageGroup}:\n${lines.join("\n") || "ще не опубліковано"}`);
-    }
+    news = scheduleNews(next.scheduleKey, snap.schedule.days, snap.now, config.outageGroup);
     next.scheduleKey = scheduleKey;
   }
 
@@ -68,7 +66,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   const plan = planFor(snap, look);
   const label = (start: number) => (look.forecastFrom !== null && start >= look.forecastFrom ? " (можливе)" : "");
 
-  // Нагадування за 30–45 хв (запуск може зсунутися в межах свого 15-хв вікна).
+  // Нагадування за годину: точний запуск рівно за 60 хв, запасний — у межах наступних 15 хв.
   const broadcast: string[] = [];
   for (const f of plan.planned) {
     if (look.forecastFrom !== null && f.start >= look.forecastFrom) continue; // лише за графіком
@@ -132,7 +130,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   for (const [key, at] of Object.entries(next.alerts)) {
     if (snap.now - at > 3 * DAY) delete next.alerts[key];
   }
-  return { state: next, messages, broadcast, write };
+  return { state: next, messages, broadcast, scheduleNews: news, write };
 }
 
 /** Помилки повідомляємо не частіше ніж раз на годину, якщо текст той самий. */

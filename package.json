@@ -16,6 +16,8 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
+    "@upstash/qstash": "^2.13.0",
+    "@vercel/functions": "^4.0.3",
     "@vercel/schedules": "^0.0.4"
   }
 }

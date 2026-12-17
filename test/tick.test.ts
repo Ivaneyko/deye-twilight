@@ -23,8 +23,8 @@ const snap = (over: Partial<Snapshot> = {}): Snapshot => ({
 });
 
 test("перший запуск: графік і пропозиція таблиці, нічого не записано", () => {
-  const { state, messages } = tick(snap(), emptyState());
-  expect(messages[0]).toContain("06:00–09:30");
+  const { state, messages, scheduleNews } = tick(snap(), emptyState());
+  expect(scheduleNews).toContain("06:00–09:30");
   expect(messages.at(-1)).toContain("ПРОБНИЙ РЕЖИМ");
   expect(state.table).toHaveLength(6);
 });
@@ -94,15 +94,15 @@ test("прочитані налаштування зберігаються дл�
   expect(r.state.settings?.at).toBe(now);
 });
 
-test("нагадування за 30–45 хв до відключення — один раз, усім", () => {
-  const before = outage.start - 40 * 60_000;
+test("нагадування за годину до відключення — один раз, усім", () => {
+  const before = outage.start - 60 * 60_000;
   const r = tick(snap({ now: before }), emptyState());
   expect(r.broadcast).toHaveLength(1);
-  expect(r.broadcast[0]).toContain("Через 40 хв, о 06:00, вимкнуть світло до 09:30");
+  expect(r.broadcast[0]).toContain("Через 1 год, о 06:00, вимкнуть світло до 09:30");
   expect(r.broadcast[0]).toContain("вистачить ✅");
   expect(tick(snap({ now: before + 15 * 60_000 }), r.state).broadcast).toEqual([]);
   // Ще рано.
-  expect(tick(snap({ now: outage.start - 2 * 3600_000 }), emptyState()).broadcast).toEqual([]);
+  expect(tick(snap({ now: outage.start - 75 * 60_000 }), emptyState()).broadcast).toEqual([]);
 });
 
 test("нагадування попереджає, коли не вистачить", () => {

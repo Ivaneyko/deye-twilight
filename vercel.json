@@ -15,6 +15,9 @@
     },
     "api/dashboard.ts": {
       "maxDuration": 60
+    },
+    "api/qstash.ts": {
+      "maxDuration": 300
     }
   },
   "schedules": {

@@ -9,6 +9,7 @@ import type { OutageForecast } from "./planner.ts";
 import { runOnce } from "./run.ts";
 import { handleCommand } from "./bot.ts";
 import { defaultStore } from "./state.ts";
+import { Client } from "@upstash/qstash";
 import { recentChats, setWebhook, telegram } from "./telegram.ts";
 import { addDays, HOUR, kyivDate, kyivToEpoch, MINUTE } from "./time.ts";
 import { buildTable, desiredLevels, formatTable } from "./tou.ts";
@@ -150,6 +151,24 @@ async function setupTelegram(webhookUrl: string | undefined) {
 }
 
 /**
+ * Розклад QStash, що кличе api/qstash точно о :00/:15/:30/:45. Повторний виклик
+ * оновлює той самий розклад. Адреса — продакшн-адреса проєкту на Vercel.
+ */
+async function setupQstash(baseUrl: string | undefined) {
+  if (!baseUrl) throw new Error("Вкажи продакшн-адресу: bun src/cli.ts qstash https://<проєкт>.vercel.app");
+  const token = process.env.QSTASH_TOKEN;
+  if (!token) throw new Error("Не задано QSTASH_TOKEN (Upstash Console → QStash)");
+  const destination = new URL("/api/qstash", baseUrl).href;
+  const id = await new Client({ token }).schedules.create({
+    scheduleId: "deye-twilight-tick",
+    destination,
+    cron: "*/15 * * * *",
+    retries: 0,
+  });
+  console.log(`Розклад QStash ${id.scheduleId}: ${destination} щочверть години.`);
+}
+
+/**
  * --print: показати повідомлення в терміналі замість Telegram.
  * --live: справді писати в інвертор. Без нього локально — завжди пробний режим,
  * бо локальний стан (.state.json) окремий від Vercel.
@@ -174,6 +193,7 @@ try {
   const command = positionals[0] ?? "plan";
   if (command === "stats") await stats();
   else if (command === "telegram") await setupTelegram(positionals[1]);
+  else if (command === "qstash") await setupQstash(positionals[1]);
   else if (command === "bot") {
     // Локальна перевірка команд бота: bun run bot /status
     console.log(await handleCommand(positionals[1] ?? "", { store: defaultStore(), snapshot, live: values.live ?? false }));

@@ -57,9 +57,9 @@ test("невідомий текст — підказка", async () => {
 });
 
 test("на паузі таблицю не пропонує, а сповіщення лишаються", () => {
-  const { messages, state } = tick(snap(), emptyState(), { paused: true });
+  const { messages, state, scheduleNews } = tick(snap(), emptyState(), { paused: true });
   expect(messages.some((m) => m.includes("ПРОБНИЙ"))).toBe(false);
-  expect(messages.some((m) => m.includes("Графік"))).toBe(true);
+  expect(scheduleNews).toContain("Графік");
   expect(state.table).toBeNull();
 });
 
