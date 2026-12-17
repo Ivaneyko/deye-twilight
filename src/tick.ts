@@ -3,9 +3,25 @@ import { floorSoc, outlook, planFor, type Snapshot } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import type { TouSlot } from "./planner.ts";
 import { scheduleKeyOf, scheduleNews } from "./scheduleNews.ts";
-import { duration } from "./words.ts";
+import { duration, n } from "./words.ts";
 
 const REMIND_BEFORE_MS = 60 * 60_000;
+/** Високе споживання має втриматися між двома запусками, щоб не тривожити через чайник. */
+const LOAD_CONFIRM_MS = 10 * 60_000;
+/** Сяде за 10 хв до світла чи пізніше — не тривожимо: це в межах похибки. */
+const LOAD_SLACK_MS = 10 * 60_000;
+
+/**
+ * Скільки кВт будинок може брати в середньому від `from` до `to` без світла, щоб батарея
+ * з заряду `soc` дотягнула до кінця: запас понад мінімум плюс сонце, на яке розраховуємо.
+ */
+export function budgetKw(snap: Snapshot, soc: number, from: number, to: number): number {
+  const b = config.battery;
+  const usable = Math.max(0, ((soc - floorSoc(snap)) / 100) * b.capacityKwh) * b.dischargeEfficiency;
+  let solar = 0;
+  for (let ts = from; ts < to; ts += 5 * 60_000) solar += snap.solar(ts) * (5 / 60);
+  return (usable + solar) / Math.max(1 / 60, (to - from) / 3600_000);
+}
 import type { State } from "./state.ts";
 import { buildTable, desiredLevels, formatTable, updateReason } from "./tou.ts";
 
@@ -79,8 +95,44 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
         (f.emptyAt
           ? `🔴 Батареї (${pct(snap.soc)}) вистачить лише до ${clock(f.emptyAt)}. ` +
             "Під час відключення не вмикайте бойлер, індукцію й обігрівачі."
-          : `Батарея ${pct(snap.soc)}, на кінець буде ~${pct(f.socEnd)} — вистачить ✅`),
+          : `Батарея ${pct(snap.soc)}, на кінець буде ~${pct(f.socEnd)} — вистачить ✅`) +
+        `\nЩоб вистачило, будинок може брати в середньому до ${n(budgetKw(snap, f.socStart, f.start, f.end))} кВт.`,
     );
+  }
+
+  // Споживання під час відключення: духовка чи індукція можуть посадити батарею раніше,
+  // ніж дадуть світло. Поки світло є, ризику немає: інвертор не опустить батарею нижче
+  // рівня з таблиці, решту дасть мережа.
+  const ongoing = snap.gridOn === false ? plan.planned.find((f) => f.start <= snap.now && snap.now < f.end) : undefined;
+  if (ongoing && snap.loadKwNow !== null) {
+    const allowed = budgetKw(snap, snap.soc, snap.now, ongoing.end);
+    const usable = Math.max(0, ((snap.soc - floorSoc(snap)) / 100) * config.battery.capacityKwh) * config.battery.dischargeEfficiency;
+    const drain = Math.max(0.05, snap.loadKwNow - (snap.solarKwNow ?? 0));
+    const emptyAt = snap.now + (usable / drain) * 3600_000;
+    const high = snap.loadKwNow > allowed && emptyAt < ongoing.end - LOAD_SLACK_MS;
+    if (!high) {
+      delete next.alerts["load:seen"];
+      if (next.alerts["load:warned"]) {
+        delete next.alerts["load:warned"];
+        broadcast.push(
+          `✅ Споживання впало до ${n(snap.loadKwNow, 2)} кВт — батареї (${pct(snap.soc)}) вистачить до світла о ${clock(ongoing.end, true)}.`,
+        );
+      }
+    } else if (!next.alerts["load:seen"]) {
+      // Перший раз може бути чайник на дві хвилини: чекаємо підтвердження наступним запуском.
+      next.alerts["load:seen"] = snap.now;
+    } else if (snap.now - next.alerts["load:seen"]! >= LOAD_CONFIRM_MS && !next.alerts[`load:${Math.floor(snap.now / 3600_000)}`]) {
+      next.alerts[`load:${Math.floor(snap.now / 3600_000)}`] = snap.now;
+      next.alerts["load:warned"] = snap.now;
+      broadcast.push(
+        `🔴 Будинок зараз бере ${n(snap.loadKwNow, 2)} кВт: так батарея (${pct(snap.soc)}) сяде о ${clock(emptyAt)}, ` +
+          `а світло за графіком о ${clock(ongoing.end, true)}.\n` +
+          `Щоб дотягнути, тримайте в середньому до ${n(allowed)} кВт: вимкніть духовку, бойлер, індукцію чи обігрівач.`,
+      );
+    }
+  } else {
+    delete next.alerts["load:seen"];
+    delete next.alerts["load:warned"];
   }
 
   for (const f of plan.planned) {
