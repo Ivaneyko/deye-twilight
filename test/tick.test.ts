@@ -98,8 +98,7 @@ test("нагадування за годину до відключення — �
   const before = outage.start - 60 * 60_000;
   const r = tick(snap({ now: before }), emptyState());
   expect(r.broadcast).toHaveLength(1);
-  expect(r.broadcast[0]).toContain("Через 1 год, о 06:00, вимкнуть світло до 09:30");
-  expect(r.broadcast[0]).toContain("вистачить ✅");
+  expect(r.broadcast[0]).toBe("⏳ О 06:00 вимкнуть світло до 09:30 (на 3 год 30 хв).\n✅ Батареї вистачить: 45% → ~33%.");
   expect(tick(snap({ now: before + 15 * 60_000 }), r.state).broadcast).toEqual([]);
   // Ще рано.
   expect(tick(snap({ now: outage.start - 75 * 60_000 }), emptyState()).broadcast).toEqual([]);
@@ -107,8 +106,7 @@ test("нагадування за годину до відключення — �
 
 test("нагадування попереджає, коли не вистачить", () => {
   const r = tick(snap({ now: outage.start - 30 * 60_000, soc: 26, load: () => 3 }), emptyState());
-  expect(r.broadcast[0]).toContain("🔴");
-  expect(r.broadcast[0]).toContain("не вмикайте бойлер");
+  expect(r.broadcast[0]).toMatch(/^⏳ О 06:00 вимкнуть світло до 09:30 \(на 3 год 30 хв\)\.\n🔴 Батареї вистачить лише до 06:\d\d, з 06:\d\d до 09:30 світла не буде\.$/);
 });
 
 test("велике споживання під час відключення: тривога лише якщо втрималось, потім — відбій", () => {
@@ -119,9 +117,9 @@ test("велике споживання під час відключення: т
   expect(first.broadcast).toEqual([]); // може бути чайник — чекаємо підтвердження
   const second = tick(during(75, { soc: 37, loadKwNow: 4 }), first.state);
   expect(second.broadcast).toHaveLength(1);
-  expect(second.broadcast[0]).toContain("Будинок зараз бере 4,00 кВт");
-  expect(second.broadcast[0]).toContain("світло за графіком о 09:30");
-  expect(second.broadcast[0]).toMatch(/тримайте в середньому до 0,\d кВт/);
+  expect(second.broadcast[0]).toMatch(
+    /^🔴 Будинок зараз бере 4,00 кВт\. З таким споживанням батарея \(37%\) сяде о 07:\d\d, а світло дадуть о 09:30\.$/,
+  );
   // Ще чверть години так само — не повторюємо в ту ж годину.
   expect(tick(during(90, { soc: 34, loadKwNow: 4 }), second.state).broadcast).toEqual([]);
   const calm = tick(during(90, { soc: 34, loadKwNow: 0.4 }), second.state);
@@ -134,9 +132,4 @@ test("коротке велике споживання (чайник) не тр�
     snap({ now: outage.start + minutes * 60_000, gridOn: false, ...over });
   const kettle = tick(during(60, { soc: 40, loadKwNow: 2.5 }), emptyState());
   expect(tick(during(75, { soc: 39, loadKwNow: 0.4 }), kettle.state).broadcast).toEqual([]);
-});
-
-test("нагадування підказує, скільки можна споживати", () => {
-  const r = tick(snap({ now: outage.start - 60 * 60_000 }), emptyState());
-  expect(r.broadcast[0]).toMatch(/будинок може брати в середньому до \d+,\d кВт/);
 });

@@ -5,7 +5,12 @@ import type { TouSlot } from "./planner.ts";
 import { scheduleKeyOf, scheduleNews } from "./scheduleNews.ts";
 import { duration, n } from "./words.ts";
 
+import type { State } from "./state.ts";
+import { buildTable, desiredLevels, formatTable, updateReason } from "./tou.ts";
+
+const DAY = 24 * 3600_000;
 const REMIND_BEFORE_MS = 60 * 60_000;
+
 /** Високе споживання має втриматися між двома запусками, щоб не тривожити через чайник. */
 const LOAD_CONFIRM_MS = 10 * 60_000;
 /** Сяде за 10 хв до світла чи пізніше — не тривожимо: це в межах похибки. */
@@ -22,10 +27,6 @@ export function budgetKw(snap: Snapshot, soc: number, from: number, to: number):
   for (let ts = from; ts < to; ts += 5 * 60_000) solar += snap.solar(ts) * (5 / 60);
   return (usable + solar) / Math.max(1 / 60, (to - from) / 3600_000);
 }
-import type { State } from "./state.ts";
-import { buildTable, desiredLevels, formatTable, updateReason } from "./tou.ts";
-
-const DAY = 24 * 3600_000;
 
 export interface TickOptions {
   paused?: boolean;
@@ -91,12 +92,10 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
     if (left <= 0 || left > REMIND_BEFORE_MS || next.alerts[key]) continue;
     next.alerts[key] = snap.now;
     broadcast.push(
-      `⏳ Через ${duration(left)}, о ${clock(f.start)}, вимкнуть світло до ${clock(f.end, true)}.\n` +
+      `⏳ О ${clock(f.start)} вимкнуть світло до ${clock(f.end, true)} (на ${duration(f.end - f.start)}).\n` +
         (f.emptyAt
-          ? `🔴 Батареї (${pct(snap.soc)}) вистачить лише до ${clock(f.emptyAt)}. ` +
-            "Під час відключення не вмикайте бойлер, індукцію й обігрівачі."
-          : `Батарея ${pct(snap.soc)}, на кінець буде ~${pct(f.socEnd)} — вистачить ✅`) +
-        `\nЩоб вистачило, будинок може брати в середньому до ${n(budgetKw(snap, f.socStart, f.start, f.end))} кВт.`,
+          ? `🔴 Батареї вистачить лише до ${clock(f.emptyAt)}, з ${clock(f.emptyAt)} до ${clock(f.end, true)} світла не буде.`
+          : `✅ Батареї вистачить: ${pct(f.socStart)} → ~${pct(f.socEnd)}.`),
     );
   }
 
@@ -125,9 +124,8 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
       next.alerts[`load:${Math.floor(snap.now / 3600_000)}`] = snap.now;
       next.alerts["load:warned"] = snap.now;
       broadcast.push(
-        `🔴 Будинок зараз бере ${n(snap.loadKwNow, 2)} кВт: так батарея (${pct(snap.soc)}) сяде о ${clock(emptyAt)}, ` +
-          `а світло за графіком о ${clock(ongoing.end, true)}.\n` +
-          `Щоб дотягнути, тримайте в середньому до ${n(allowed)} кВт: вимкніть духовку, бойлер, індукцію чи обігрівач.`,
+        `🔴 Будинок зараз бере ${n(snap.loadKwNow, 2)} кВт. З таким споживанням батарея (${pct(snap.soc)}) сяде о ${clock(emptyAt)}, ` +
+          `а світло дадуть о ${clock(ongoing.end, true)}.`,
       );
     }
   } else {
