@@ -42,6 +42,15 @@ test("світла немає поза графіком: одне поперед
   expect(again.messages.some((m) => m.includes("поза графіком"))).toBe(false);
 });
 
+test("світло запізнюється після відключення: 20 хв мовчимо, далі кажемо, коли мали дати", () => {
+  const at = (min: number) => snap({ gridOn: false, now: outage.end + min * 60_000 });
+  const early = tick(at(0), emptyState());
+  expect(early.messages.some((m) => m.startsWith("⚡"))).toBe(false);
+  expect(tick(at(15), early.state).messages.some((m) => m.startsWith("⚡"))).toBe(false);
+  const late = tick(at(30), early.state);
+  expect(late.messages).toContain("⚡ Світло мали дати о 09:30, але його досі немає.");
+});
+
 test("однакова помилка не спамить", () => {
   const state = emptyState();
   expect(errorMessage(state, new Error("x"), 0)).toContain("x");

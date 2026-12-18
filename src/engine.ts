@@ -3,6 +3,7 @@ import { config } from "./config.ts";
 import { Deye, type InverterSettings } from "./deye.ts";
 import { fetchSchedule, mergeIntervals, type Interval, type OutageSchedule, type Sequence } from "./outages.ts";
 import { makePlan, type Plan, type PlanInput } from "./planner.ts";
+import { clock } from "./format.ts";
 import { addDays, HOUR, kyivDate, kyivToEpoch, MINUTE } from "./time.ts";
 import { fetchPastSolarForecasts, fetchSolarForecast, type PowerForecast } from "./weather.ts";
 
@@ -134,6 +135,17 @@ export interface Outlook {
  * одразу, тривалістю як найдовше заплановане за останні тижні.
  * Коли графік опублікують, наступний запуск усе перерахує.
  */
+/** Після відключення світло дають із запізненням, переважно на 5–10 хв. Стільки чекаємо, перш ніж бити тривогу. */
+export const LATE_GRACE_MS = 20 * MINUTE;
+
+/** Відключення за графіком, що вже скінчилося, а світла досі немає (найсвіжіше). */
+export function overdueOutage(snap: Snapshot): Interval | undefined {
+  if (snap.gridOn !== false) return undefined;
+  const { now, schedule } = snap;
+  if (schedule.outages.some((o) => now >= o.start && now < o.end)) return undefined;
+  return schedule.outages.filter((o) => o.end <= now).at(-1);
+}
+
 export function outlook(snap: Snapshot): Outlook {
   const { now, gridOn, schedule } = snap;
   const notes: string[] = [];
@@ -146,7 +158,12 @@ export function outlook(snap: Snapshot): Outlook {
     notes.push("За графіком зараз відключення, але світло є: рахую, що його вже дали.");
   }
   if (gridOn === false && !ongoing) {
-    notes.push("Світла немає поза графіком. План рахує, що воно є, тож не покладайся на нього.");
+    const late = overdueOutage(snap);
+    if (late && now - late.end < LATE_GRACE_MS) {
+      notes.push(`Світло мали дати о ${clock(late.end, true)}, ще немає: зазвичай дають протягом 5–10 хв.`);
+    } else {
+      notes.push("Світла немає поза графіком. План рахує, що воно є, тож не покладайся на нього.");
+    }
   }
 
   const from = Math.max(now, schedule.knownUntil);

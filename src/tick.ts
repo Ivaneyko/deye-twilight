@@ -1,5 +1,5 @@
 import { config } from "./config.ts";
-import { floorSoc, outlook, planFor, type Snapshot } from "./engine.ts";
+import { floorSoc, outlook, overdueOutage, planFor, type Snapshot } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import type { TouSlot } from "./planner.ts";
 import { scheduleKeyOf, scheduleNews } from "./scheduleNews.ts";
@@ -74,7 +74,12 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
 
   const look = outlook(snap);
   if (snap.gridOn === false && look.notes.some((n) => n.includes("поза графіком"))) {
-    once(`unscheduled:${Math.floor(snap.now / 3600_000)}`, "⚡ Світла немає поза графіком.");
+    // Відключення скінчилося недавно: світло просто запізнюється, а не вимкнули знову.
+    const late = overdueOutage(snap);
+    const text = late && snap.now - late.end < 3 * 3600_000
+      ? `⚡ Світло мали дати о ${clock(late.end, true)}, але його досі немає.`
+      : "⚡ Світла немає поза графіком.";
+    once(`unscheduled:${Math.floor(snap.now / 3600_000)}`, text);
   }
   if (snap.stale) once(`stale:${Math.floor(snap.now / 3600_000)}`, "📡 Дані інвертора застарілі: перевір інтернет або стік");
   if (snap.schedule.knownUntil <= snap.now) {
