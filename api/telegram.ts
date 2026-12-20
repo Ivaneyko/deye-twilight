@@ -47,7 +47,7 @@ export async function POST(request: Request): Promise<Response> {
         await telegram(chatId)(inverterText(snap, state, config.live), { html: true });
       } else {
         const paused = await store.isPaused();
-        const text = statusText(snap, paused, state, config.live, role);
+        const text = statusText(snap, paused, config.live, role);
         await editMessage(chatId, callback.message.message_id, text, {
           html: true,
           keyboard: statusKeyboard(baseUrl, Date.now()),

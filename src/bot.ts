@@ -29,10 +29,32 @@ export interface BotDeps {
 }
 
 const DAY = 24 * 3600_000;
+/** Менші потоки — похибка замірів і власне споживання інвертора. */
+const NOISE_KW = 0.05;
+/** Оцінка часу не точніша за 10 хв; коротку не округлюємо. */
+const roughly = (ms: number) => (ms < HOUR ? ms : Math.round(ms / 600_000) * 600_000);
 
+/**
+ * Звідки будинок живе зараз: спершу сонце, далі батарея, решта — мережа.
+ * Порожньо, якщо Deye не повідомив потоки.
+ */
+export function loadSources(snap: Snapshot): { label: string; kw: number }[] {
+  const { gridKwNow, batteryKwNow } = snap;
+  if (gridKwNow === null || batteryKwNow === null) return [];
+  const load = snap.loadKwNow ?? 0;
+  const solar = Math.min(load, snap.solarKwNow ?? 0);
+  const rest = load - solar;
+  // Без потоку з мережі її частки бути не може: розбіжність замірів списуємо на батарею.
+  const battery = gridKwNow < NOISE_KW ? rest : Math.min(rest, Math.max(0, batteryKwNow));
+  return [
+    { label: "від сонця", kw: solar },
+    { label: "з батареї", kw: battery },
+    { label: "з мережі", kw: rest - battery },
+  ].filter((s) => s.kw >= NOISE_KW);
+}
 
 /** Відповідь на /status у розмітці Telegram HTML; весь текст з даних екранований. */
-export function statusText(snap: Snapshot, paused: boolean, state: State, live: boolean, role: Role = "owner"): string {
+export function statusText(snap: Snapshot, paused: boolean, live: boolean, role: Role = "owner"): string {
   const { now } = snap;
   const minSoc = snap.settings?.minSoc ?? config.battery.minSoc;
   const look = outlook(snap);
@@ -45,9 +67,11 @@ export function statusText(snap: Snapshot, paused: boolean, state: State, live: 
   const short = known.find((f) => f.emptyAt);
   let verdict: string;
   if (short) {
-    verdict = `🔴 <b>На відключення ${when(short.start, short.end, now)} батареї не вистачить</b> — зменш споживання`;
+    verdict = `🔴 <b>На відключення ${when(short.start, short.end, now)} батареї не вистачить</b>`;
   } else if (known.some((f) => f.start <= now)) {
     verdict = `🟢 <b>Батареї вистачить до кінця відключення</b>`;
+  } else if (snap.gridOn === false) {
+    verdict = "🟡 <b>Світла немає, хоча за графіком мало б бути</b>";
   } else if (known.length) {
     verdict = `🟢 <b>Усе гаразд — батареї вистачить на всі відключення</b>`;
   } else if (possible?.emptyAt) {
@@ -59,28 +83,34 @@ export function statusText(snap: Snapshot, paused: boolean, state: State, live: 
 
   // 2. Зараз.
   const grid = snap.gridOn === null ? "❔ світло: невідомо" : snap.gridOn ? "🔌 світло є" : "🕯 <b>світла немає</b>";
-  lines.push(`🔋 <b>${pct(snap.soc)}</b>  ·  ${grid}`);
+  const charging = -(snap.batteryKwNow ?? 0);
+  lines.push(`🔋 <b>${pct(snap.soc)}</b>${charging >= NOISE_KW ? `, заряджається (${n(charging)} кВт)` : ""}  ·  ${grid}`);
   const load = snap.loadKwNow ?? 0;
-  lines.push(`🏠 Будинок зараз споживає <b>${n(load, 2)} кВт</b>`);
-  // Що бере з батареї: споживання мінус те, що зараз покриває сонце.
-  const fromBattery = load - (snap.solarKwNow ?? 0);
-  if (fromBattery <= 0.05) {
-    lines.push("      сонце зараз покриває все споживання, батарея не витрачається");
-  } else {
-    const runtime = duration(runtimeMs(snap.soc, minSoc, fromBattery));
-    const covered = (snap.solarKwNow ?? 0) >= 0.05 ? " (за вирахуванням сонця)" : "";
-    lines.push(`      з таким споживанням${covered} батареї вистачить на ${runtime.startsWith("понад") ? runtime : `~${runtime}`}`);
+  const solarNow = snap.solarKwNow ?? 0;
+  const sources = loadSources(snap);
+  const only = sources.length === 1 ? ` — ${sources[0]!.label}` : "";
+  lines.push(`🏠 Будинок споживає <b>${n(load, 2)} кВт</b>${only}`);
+  if (sources.length > 1) lines.push(`      ${sources.map((s) => `${s.label} ${n(s.kw, 2)}`).join(" · ")}`);
+  // Без мережі з батареї йде споживання мінус те, що зараз покриває сонце.
+  const fromBattery = load - solarNow;
+  if (fromBattery >= NOISE_KW) {
+    const runtime = duration(roughly(runtimeMs(snap.soc, minSoc, fromBattery)));
+    const lasts = `атареї вистачить на ${runtime.startsWith("понад") ? runtime : `~${runtime}`}`;
+    const pace = solarNow >= NOISE_KW ? "за такого споживання й сонця" : "за такого споживання";
+    lines.push(snap.gridOn === false ? `⏱ Б${lasts} ${pace}` : `⏱ Якщо світло зникне, б${lasts} ${pace}`);
   }
 
   // Сонце: зараз, від ранку (лічильник інвертора) і скільки обережно чекаємо до вечора.
   const tomorrow = kyivToEpoch(addDays(kyivDate(now), 1));
   let ahead = 0;
   for (let ts = now; ts < tomorrow; ts += HOUR) ahead += snap.solar(ts) * Math.min(1, (tomorrow - ts) / HOUR);
-  if ((snap.solarKwNow ?? 0) >= 0.05) lines.push(`☀️ Сонце зараз дає <b>${n(snap.solarKwNow!)} кВт</b>`);
+  const sun: string[] = [];
+  if (solarNow >= NOISE_KW) sun.push(`зараз <b>${n(solarNow)} кВт</b>`);
   if (snap.solarTodayKwh != null && snap.solarTodayKwh >= 0.05) {
-    lines.push(`      за сьогодні панелі виробили ${n(snap.solarTodayKwh)} кВт·год (${share(snap.solarTodayKwh)})`);
+    sun.push(`за сьогодні ${n(snap.solarTodayKwh)} кВт·год (${share(snap.solarTodayKwh)})`);
   }
-  if (ahead >= 0.1) lines.push(`      до заходу сонця панелі ще дадуть ≈${n(ahead)} кВт·год (рахую з запасом, як у похмурий день)`);
+  if (ahead >= 0.1) sun.push(`до заходу ще ≈${n(ahead)} кВт·год`);
+  if (sun.length) lines.push(`☀️ Панелі: ${sun.join(" · ")}`);
   if (snap.stale) lines.push("📡 Дані інвертора застарілі");
   for (const note of look.notes) lines.push(`⚠️ ${esc(note)}`);
 
@@ -97,13 +127,12 @@ export function statusText(snap: Snapshot, paused: boolean, state: State, live: 
       lines.push(`      батарея ${pct(f.socStart)} → ${pct(f.socEnd)}  ${ok}`);
     }
     if (possible) {
-      const ok = possible.emptyAt ? `🔴 вистачить лише до ${clock(possible.emptyAt)}` : "вистачить ✅";
+      const ok = possible.emptyAt ? `🔴 вистачить лише до ${clock(possible.emptyAt)}` : "✅ вистачить";
       lines.push(
         "",
-        `🌙 Графік на ${kyivDate(possible.start) === kyivDate(now) ? "решту дня" : "завтра"} ще не опублікували. ` +
-          `Про всяк випадок готуюся до відключення одразу після ${clock(look.forecastFrom!)} — ` +
-          `як найважче за останні тижні: ${esc(look.assumedLabel)}.`,
-        `На той час у батареї буде ~${pct(possible.socStart)} — ${ok}`,
+        `🌙 <b>Графіка на ${kyivDate(possible.start) === kyivDate(now) ? "решту дня" : "завтра"} ще немає</b>`,
+        `      готуюся до найважчого за останні тижні: з ${clock(look.forecastFrom!)}, ${esc(look.assumedLabel)}`,
+        `      батарея на початок ~${pct(possible.socStart)}  ${ok}`,
       );
     }
     const charge = plan.windows.find((w) => w.chargeStart !== null);
@@ -118,7 +147,7 @@ export function statusText(snap: Snapshot, paused: boolean, state: State, live: 
       paused
         ? "⏸ Автоматика <b>на паузі</b> — /start, щоб увімкнути"
         : live
-          ? `🤖 Автоматика керує інвертором · записів за добу: ${state.writes.filter((ts) => now - ts < DAY).length}`
+          ? "🤖 Автоматика керує інвертором"
           : "🧪 Пробний режим — в інвертор не пише",
     );
   }
@@ -202,7 +231,7 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
   if (command === "/status") {
     const [state, paused] = await Promise.all([store.load(), store.isPaused()]);
     const snap = await deps.snapshot(state, { readSettings: false });
-    return statusText(snap, paused, state, live, role);
+    return statusText(snap, paused, live, role);
   }
   if (command === "/inverter") {
     const state = await store.load();

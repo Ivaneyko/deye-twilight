@@ -9,6 +9,10 @@ export interface StationNow {
   soc: number;
   loadKw: number;
   solarKw: number;
+  /** Плюс — беремо з мережі, мінус — віддаємо; null, якщо Deye не повідомив. */
+  gridKw: number | null;
+  /** Плюс — батарея розряджається, мінус — заряджається; null, якщо Deye не повідомив. */
+  batteryKw: number | null;
   /** Скільки панелі дали від початку доби, кВт·год. */
   solarTodayKwh: number | null;
   /** За напругою на вході; null, якщо інвертор її не повідомив. */
@@ -141,6 +145,8 @@ export class Deye {
       batterySOC?: number | null;
       consumptionPower?: number | null;
       generationPower?: number | null;
+      wirePower?: number | null;
+      batteryPower?: number | null;
       lastUpdateTime?: unknown;
     }>("/station/latest", { stationId: this.stationId }, this.token);
     const device = post<{
@@ -156,6 +162,8 @@ export class Deye {
       soc: d.batterySOC,
       loadKw: (d.consumptionPower ?? 0) / 1000,
       solarKw: (d.generationPower ?? 0) / 1000,
+      gridKw: d.wirePower == null ? null : d.wirePower / 1000,
+      batteryKw: d.batteryPower == null ? null : d.batteryPower / 1000,
       solarTodayKwh: pvToday == null || !Number.isFinite(Number(pvToday)) ? null : Number(pvToday),
       gridOn: voltage == null ? null : Number(voltage) > 100,
       updatedAt: parseTimestamp(d.lastUpdateTime),

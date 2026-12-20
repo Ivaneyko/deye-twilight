@@ -20,7 +20,7 @@ function memoryStore(): Store {
 const now = kyivToEpoch("2026-12-15", 10 * 60);
 const outage = { start: kyivToEpoch("2026-12-15", 12 * 60 + 30), end: kyivToEpoch("2026-12-15", 15 * 60) };
 const snap = (): Snapshot => ({
-  now, soc: 58, loadKwNow: 0.5, solarKwNow: 0.3, solarTodayKwh: null, gridOn: true, stale: false,
+  now, soc: 58, loadKwNow: 0.5, solarKwNow: 0.3, gridKwNow: 0.02, batteryKwNow: 0.2, solarTodayKwh: null, gridOn: true, stale: false,
   settings: {
     slots: [{ time: "01:00", soc: 60, gridCharge: true }], touOn: true, minSoc: 25, gridChargeAmps: 35,
     template: { power: 8000, voltage: 49, enableGeneration: false, enableSell: false },
@@ -99,8 +99,8 @@ test("/status: сонце від ранку, HTML екранується", async
   const s = { ...snap(), solarTodayKwh: 1.25, solar: () => 0.2 };
   s.settings = { ...s.settings!, slots: [{ time: "01:00", soc: 60, gridCharge: true }] };
   const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => s, live: false });
-  expect(text).toContain("за сьогодні панелі виробили 1,3 кВт·год (≈8% батареї)");
-  expect(text).toContain("до заходу сонця панелі ще дадуть ≈2,8 кВт·год");
+  expect(text).toContain("за сьогодні 1,3 кВт·год (≈8% батареї)");
+  expect(text).toContain("до заходу ще ≈2,8 кВт·год");
   // Жодних незакритих чи сторонніх тегів, крім дозволених Telegram.
   const tags = [...text.matchAll(/<\/?([a-z]+)/g)].map((m) => m[1]);
   expect(tags.every((t) => ["b", "i", "pre"].includes(t!))).toBe(true);
@@ -121,8 +121,8 @@ test("глядач бачить лише /status і /dashboard, /stop і /start 
 
 test("/status пояснює можливе відключення і чому заряд знизиться", async () => {
   const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => snap(), live: true });
-  expect(text).toContain("Графік на завтра ще не опублікували");
-  expect(text).toContain("одразу після 00:00");
+  expect(text).toContain("Графіка на завтра ще немає");
+  expect(text).toContain("з 00:00");
   expect(text).toContain("сьогодні 12:30–15:00");
   expect(text).not.toContain("<pre>"); // таблиця — у /inverter
 });
@@ -159,7 +159,27 @@ test("кнопки під /status: оновити, дашборд з робоч�
 test("/status: час роботи батареї з урахуванням сонця", async () => {
   const status = async (loadKwNow: number, solarKwNow: number) =>
     handleCommand("/status", { store: memoryStore(), snapshot: async () => ({ ...snap(), soc: 100, loadKwNow, solarKwNow }), live: false });
-  expect(await status(2.31, 2.4)).toContain("сонце зараз покриває все споживання, батарея не витрачається");
+  expect(await status(2.31, 2.4)).not.toContain("батареї вистачить на ~");
   // 75% від 16 кВт·год = 12 кВт·год на 1,5 кВт (3 - 1,5 від сонця) — близько 8 год.
-  expect(await status(3, 1.5)).toContain("з таким споживанням (за вирахуванням сонця) батареї вистачить на ~7 год");
+  expect(await status(3, 1.5)).toContain("Якщо світло зникне, батареї вистачить на ~7 год");
+});
+
+test("/status показує, звідки будинок бере енергію", async () => {
+  const status = (over: Partial<Snapshot>) =>
+    handleCommand("/status", { store: memoryStore(), snapshot: async () => ({ ...snap(), ...over }), live: false });
+  // Реальні заміри 20.12: вночі від мережі, вдень від сонця із зарядом, увечері від батареї.
+  expect(await status({ loadKwNow: 0.329, solarKwNow: 0, gridKwNow: 0.379, batteryKwNow: -0.018 })).toContain("0,33 кВт</b> — з мережі");
+  const sunny = await status({ loadKwNow: 0.351, solarKwNow: 1.394, gridKwNow: 0.022, batteryKwNow: -1.069 });
+  expect(sunny).toContain("0,35 кВт</b> — від сонця");
+  expect(sunny).toContain("58%</b>, заряджається (1,1 кВт)");
+  expect(await status({ loadKwNow: 0.404, solarKwNow: 0, gridKwNow: 0.019, batteryKwNow: 0.421 })).toContain("0,40 кВт</b> — з батареї");
+  expect(await status({ loadKwNow: 1.544, solarKwNow: 0.36, gridKwNow: 0.02, batteryKwNow: 1.181 })).toContain("від сонця 0,36 · з батареї 1,18");
+  expect(await status({ loadKwNow: 3, solarKwNow: 0.5, gridKwNow: 1.5, batteryKwNow: 1 })).toContain("від сонця 0,50 · з батареї 1,00 · з мережі 1,50");
+  // Deye не повідомив потоки — джерело не вигадуємо.
+  expect(await status({ gridKwNow: null, batteryKwNow: null })).toContain("0,50 кВт</b>\n");
+});
+
+test("/status: світла немає поза графіком — не пише «усе гаразд»", async () => {
+  const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => ({ ...snap(), gridOn: false }), live: false });
+  expect(text.split("\n")[0]).toContain("Світла немає, хоча за графіком мало б бути");
 });
