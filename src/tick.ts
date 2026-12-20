@@ -6,7 +6,7 @@ import { scheduleKeyOf, scheduleNews } from "./scheduleNews.ts";
 import { duration, n } from "./words.ts";
 
 import type { State } from "./state.ts";
-import { buildTable, desiredLevels, formatTable, updateReason } from "./tou.ts";
+import { behavesSame, buildTable, desiredLevels, formatTable, updateReason } from "./tou.ts";
 
 const DAY = 24 * 3600_000;
 const REMIND_BEFORE_MS = 60 * 60_000;
@@ -83,7 +83,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   }
   if (snap.stale) once(`stale:${Math.floor(snap.now / 3600_000)}`, "📡 Дані інвертора застарілі: перевір інтернет або стік");
   if (snap.schedule.knownUntil <= snap.now) {
-    once(`noschedule:${day(snap.now)}`, `📅 Графіка на сьогодні немає: заряджаю лише до мінімуму ${pct(floorSoc(snap))}.`);
+    once(`noschedule:${day(snap.now)}`, `📅 Графіка на сьогодні немає: тримаю заряд на можливе відключення (${look.assumedLabel}).`);
   }
   const plan = planFor(snap, look);
   const label = (start: number) => (look.forecastFrom !== null && start >= look.forecastFrom ? " (можливе)" : "");
@@ -141,9 +141,10 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   for (const f of plan.planned) {
     if (f.emptyAt) {
       once(
-        `short:${f.start}`,
+        // Можливе відключення зсувається разом із часом: про нього — раз на день.
+        label(f.start) ? `short:possible:${day(f.start)}` : `short:${f.start}`,
         `🔴 Не вистачить навіть із зарядом: відключення ${range(f.start, f.end)}${label(f.start)}, ` +
-          `батарея скінчиться о ${clock(f.emptyAt)}. Зменш споживання.`,
+          `батарея скінчиться о ${clock(f.emptyAt)}.`,
       );
     }
   }
@@ -158,15 +159,18 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   const lastWrite = next.writes.at(-1) ?? 0;
   const tooSoon = live && reason?.kind !== "unsafe" && snap.now - lastWrite < config.minWriteGapMs;
 
+  const table = reason && !tooSoon ? buildTable(levels, snap.now) : null;
+  // Шість проміжків не завжди передають план точно: ту саму таблицю вдруге не пишемо.
+  const redundant = table && reason?.kind === "waste" && current && behavesSame(current, table, snap.now);
+
   if (live && snap.settings && !snap.settings.touOn) {
     once(`touoff:${day(snap.now)}`, "⚠️ Time of Use в інверторі вимкнено: автоматика нічого не записує.");
-  } else if (reason && !tooSoon) {
-    const table = buildTable(levels, snap.now);
+  } else if (table && !redundant) {
     const forecast = plan.planned
       .map((f) => `${range(f.start, f.end)}${label(f.start)}: ${pct(f.socStart)} → ${pct(f.socEnd)} ${f.emptyAt ? "✗" : "✓"}`)
       .join("\n");
     const summary =
-      `${formatTable(table)}\nПричина: ${reason.text}\nЗараз ${pct(snap.soc)}.` +
+      `${formatTable(table)}\nПричина: ${reason!.text}\nЗараз ${pct(snap.soc)}.` +
       (forecast ? `\n\nВідключення:\n${forecast}` : "") +
       (look.forecastFrom !== null && plan.planned.some((f) => f.start >= look.forecastFrom!)
         ? `\n(можливе — графіка ще немає, готуюся до відключень одразу після відомого графіка: ${look.assumedLabel})`
@@ -174,7 +178,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
     if (live) {
       // Перед першим записом запам'ятовуємо таблицю користувача, щоб /stop її повернув.
       next.manualTable ??= snap.settings!.slots;
-      write = { table, summary, reason: reason.text };
+      write = { table, summary, reason: reason!.text };
     } else {
       next.table = table;
       messages.push(`🔋 ПРОБНИЙ РЕЖИМ — в інвертор нічого не записано.\nЗаписав би таку таблицю:\n${summary}`);

@@ -1,4 +1,4 @@
-import { slotAt, type Goal, type Level, type TouSlot } from "./planner.ts";
+import { quantize, slotAt, type Goal, type Level, type TouSlot } from "./planner.ts";
 import { kyivTime, MINUTE } from "./time.ts";
 
 export const SLOTS = 6;
@@ -10,11 +10,12 @@ const DAY_STEPS = (24 * 60) / 5;
  * решта перерахується, коли той час наблизиться.
  */
 const CHECK_STEPS = (20 * 60) / 5;
+/** Рівні на можливі відключення звіряємо на коротший час: край таблиці зсувається щозапуску. */
+const CHECK_POSSIBLE_STEPS = (12 * 60) / 5;
 
-/** Рівень для таблиці: кратний 5% і з округленням угору, щоб не недозаряджати. */
-export const quantize = (soc: number) => Math.min(100, Math.ceil((soc - 1e-6) / 5) * 5);
+export { quantize };
 
-const roundLevel = (l: Level): Level => ({ soc: quantize(l.soc), grid: l.grid, floor: quantize(l.floor) });
+const roundLevel = (l: Level): Level => ({ ...l, soc: quantize(l.soc), floor: quantize(l.floor) });
 const sameLevel = (a: Level, b: Level) => a.soc === b.soc && a.grid === b.grid;
 
 /**
@@ -141,7 +142,7 @@ export function updateReason(
   let differentSteps = 0;
   for (let i = 0; i < Math.min(levels.length, CHECK_STEPS); i++) {
     const want = levels[i];
-    if (!want) continue;
+    if (!want || (want.possible && i >= CHECK_POSSIBLE_STEPS)) continue;
     const ts = now + i * STEP;
     const slot = slotAt(current, ts);
     const expected = socAt?.(ts);
@@ -152,12 +153,24 @@ export function updateReason(
     if (want.grid && !(slot.gridCharge && slot.soc >= want.soc)) {
       return { kind: "unsafe", text: `о ${kyivTime(ts)} треба дозарядити до ${want.soc}%` };
     }
-    if (slot.soc !== want.soc || slot.gridCharge !== want.grid) differentSteps++;
+    // На можливе відключення запас на крок більший — не привід переписувати таблицю.
+    const tolerance = want.possible ? 5 : 0;
+    if (Math.abs(slot.soc - want.soc) > tolerance || slot.gridCharge !== want.grid) differentSteps++;
   }
   if (differentSteps >= 12) {
     return { kind: "waste", text: `понад ${Math.round((differentSteps * 5) / 60)} год таблиця не така, як план` };
   }
   return null;
+}
+
+/** Чи поводяться дві таблиці майже однаково найближчі 20 год (різниця менша за годину). */
+export function behavesSame(a: TouSlot[], b: TouSlot[], now: number): boolean {
+  let different = 0;
+  for (let i = 0; i < CHECK_STEPS; i++) {
+    const [x, y] = [slotAt(a, now + i * STEP), slotAt(b, now + i * STEP)];
+    if (x.soc !== y.soc || x.gridCharge !== y.gridCharge) different++;
+  }
+  return different < 12;
 }
 
 /** Остання перевірка перед записом: кидає помилку, якщо таблиця підозріла. */

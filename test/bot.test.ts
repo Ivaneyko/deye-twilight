@@ -161,7 +161,7 @@ test("/status: час роботи батареї з урахуванням со
     handleCommand("/status", { store: memoryStore(), snapshot: async () => ({ ...snap(), soc: 100, loadKwNow, solarKwNow }), live: false });
   expect(await status(2.31, 2.4)).not.toContain("батареї вистачить на ~");
   // 75% від 16 кВт·год = 12 кВт·год на 1,5 кВт (3 - 1,5 від сонця) — близько 8 год.
-  expect(await status(3, 1.5)).toContain("Якщо світло зникне, батареї вистачить на ~7 год");
+  expect(await status(3, 1.5)).toContain("Якщо світло зникне зараз, батареї вистачить на ~7 год");
 });
 
 test("/status показує, звідки будинок бере енергію", async () => {

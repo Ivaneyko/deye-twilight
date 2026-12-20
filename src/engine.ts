@@ -1,4 +1,4 @@
-import { calibrate, HISTORY_DAYS, profileForecast, todaySolarFactor, type Calibration } from "./calibration.ts";
+import { calibrate, extraLoadKwh, HISTORY_DAYS, profileForecast, todaySolarFactor, type Calibration } from "./calibration.ts";
 import { config } from "./config.ts";
 import { Deye, type InverterSettings } from "./deye.ts";
 import { fetchSchedule, mergeIntervals, type Interval, type OutageSchedule, type Sequence } from "./outages.ts";
@@ -72,7 +72,7 @@ export async function snapshot(cache: Cache = {}, { readSettings = true }: Snaps
   const deye = await Deye.connect();
 
   const calibrationTask =
-    cache.calibration?.date === today
+    cache.calibration?.date === today && cache.calibration.history
       ? Promise.resolve(cache.calibration)
       : loadCalibration(deye, today, warnings);
 
@@ -129,6 +129,8 @@ export interface Outlook {
   until: number;
   /** З цього моменту відключення — можливе, а не з графіка. */
   forecastFrom: number | null;
+  /** Недавні послідовності: будь-яка з них може початися, коли графіка немає. */
+  sequences: Sequence[];
   /** До якої послідовності готуємося, людською мовою. */
   assumedLabel: string;
   notes: string[];
@@ -199,6 +201,7 @@ export function outlook(snap: Snapshot): Outlook {
     outages: best!.outages,
     until: best!.until,
     forecastFrom: from,
+    sequences: candidates,
     assumedLabel: describeSequence(best!.sequence),
     notes,
   };
@@ -223,19 +226,38 @@ export const floorSoc = (snap: Snapshot) =>
 
 function planInput(snap: Snapshot, outages: Interval[], until: number): PlanInput {
   const floor = floorSoc(snap);
+  const load: PowerForecast = (ts) => snap.load(ts) * config.loadMargin + config.idleKw;
+  const extras = new Map<string, number>();
+  // Найважчий такий самий проміжок з історії, плюс час, на який світло може запізнитися.
+  const extraKwh = (start: number, end: number) => {
+    const key = `${start}-${end}`;
+    let kwh = extras.get(key);
+    if (kwh === undefined) {
+      const history = snap.calibration?.history;
+      const late = (load(end) * LATE_GRACE_MS) / HOUR;
+      kwh = late + (history ? extraLoadKwh(history, (ts) => load(ts) - config.idleKw, start, end) : 0);
+      extras.set(key, kwh);
+    }
+    return kwh;
+  };
   return {
     now: snap.now,
     until,
     soc: snap.soc,
     outages,
-    load: (ts) => snap.load(ts) * config.loadMargin + config.idleKw,
+    load,
     solar: snap.solar,
     battery: { ...config.battery, minSoc: snap.settings?.minSoc ?? config.battery.minSoc },
     reserve: () => floor,
     currentSlots: snap.settings?.touOn ? snap.settings.slots : null,
+    extraKwh,
+    tableLevels: true,
   };
 }
 
 export function planFor(snap: Snapshot, look: Outlook = outlook(snap)): Plan {
-  return makePlan(planInput(snap, look.outages, look.until));
+  return makePlan({
+    ...planInput(snap, look.outages, look.until),
+    unknown: look.forecastFrom === null ? undefined : { from: look.forecastFrom, sequences: look.sequences.map((s) => s.parts) },
+  });
 }

@@ -125,3 +125,17 @@ test("до першого проміжку діє останній вчораш�
   expect(at("2026-12-14T22:30:00Z")).toBe(90); // 00:30 за Києвом
   expect(at("2026-12-14T23:00:00Z")).toBe(35); // 01:00
 });
+
+test("на кінець відключення лишається запас, порахований з історії", () => {
+  const now = Date.UTC(2026, 11, 15, 12);
+  const H = 3600_000;
+  const p = makePlan({
+    now, until: now + 12 * H, soc: 25, outages: [{ start: now + 6 * H, end: now + 10 * H }],
+    load: () => 0.5, solar: () => 0, reserve: () => 25, currentSlots: null, extraKwh: () => 0.776, tableLevels: true,
+    battery: { capacityKwh: 16, chargeKw: 1.87, minSoc: 25, emergencySoc: null, chargeEfficiency: 0.855, dischargeEfficiency: 0.97 },
+  });
+  expect(p.planned[0]!.socStart).toBeCloseTo(45);
+  expect(p.planned[0]!.socEnd).toBeGreaterThanOrEqual(30);
+  // Після відключення запас уже не потрібен: від мережі його не добираємо.
+  expect(p.windows.at(-1)!.gridKwh).toBe(0);
+});

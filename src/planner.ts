@@ -6,6 +6,9 @@ import type { PowerForecast } from "./weather.ts";
 const STEP = 5 * MINUTE;
 const STEP_H = STEP / HOUR;
 
+/** Рівень для таблиці: кратний 5% і з округленням угору, щоб не недозаряджати. */
+export const quantize = (soc: number) => Math.min(100, Math.ceil((soc - 1e-6) / 5) * 5);
+
 export interface PlanInput {
   now: number;
   /** Кінець відомого графіка. */
@@ -20,6 +23,15 @@ export interface PlanInput {
   reserve: (ts: number) => number;
   /** Поточна таблиця Time of Use; без неї прогноз `current` не рахуємо. */
   currentSlots: TouSlot[] | null;
+  /** Скільки кВт·год понад прогноз може знадобитися на відключення (пораховано з історії). */
+  extraKwh?: (start: number, end: number) => number;
+  /** Рівні округлено так, як їх триматиме інвертор (кратно 5%): прогноз збігається з дійсністю. */
+  tableLevels?: boolean;
+  /**
+   * З цього моменту графіка немає: відключення може початися будь-коли й піти
+   * за будь-якою з послідовностей (зсуви від його початку).
+   */
+  unknown?: { from: number; sequences: { offset: number; duration: number }[][] };
 }
 
 export interface TouSlot {
@@ -62,6 +74,8 @@ export interface Level {
   soc: number;
   grid: boolean;
   floor: number;
+  /** Рівень на випадок відключення, якого в графіку немає. */
+  possible?: boolean;
 }
 
 /** Рівень на кроці; null — відключення (таблиця тоді ні на що не впливає). */
@@ -104,6 +118,10 @@ export function makePlan(input: PlanInput): Plan {
   const toKwh = (soc: number) => (soc / 100) * b.capacityKwh;
   const toSoc = (kwh: number) => (kwh / b.capacityKwh) * 100;
   const minKwh = toKwh(b.minSoc);
+  /** Скільки має лишатися за прогнозом на кінець відключення, щоб вистачило і в найважчий день. */
+  const endKwh = (start: number, end: number) =>
+    Math.min(b.capacityKwh, minKwh + (input.extraKwh?.(start, end) ?? 0) / b.dischargeEfficiency);
+  const level = (kwh: number) => (input.tableLevels ? toKwh(quantize(toSoc(kwh))) : kwh);
 
   const steps: { ts: number; outage: Interval | null; net: number }[] = [];
   for (let ts = now; ts < until; ts += STEP) {
@@ -118,13 +136,18 @@ export function makePlan(input: PlanInput): Plan {
   const passiveDelta = (s: (typeof steps)[number]) =>
     s.net >= 0 ? s.net * b.chargeEfficiency : s.net / b.dischargeEfficiency;
 
+  // Для останнього кроку відключення — з чим треба вийти з нього; для решти кроків обмеження немає.
+  const exitKwh = steps.map(({ outage }, i) =>
+    outage && steps[i + 1]?.outage !== outage ? endKwh(Math.max(now, outage.start), outage.end) : minKwh,
+  );
+
   // needed[i] — потрібний запас на ПОЧАТКУ кроку i.
   const needed = new Array<number>(steps.length + 1).fill(minKwh);
   const maxStepCharge = b.chargeKw * STEP_H * b.chargeEfficiency;
   for (let i = steps.length - 1; i >= 0; i--) {
     const s = steps[i]!;
     const best = s.outage ? passiveDelta(s) : Math.max(passiveDelta(s), maxStepCharge);
-    const raw = needed[i + 1]! - best;
+    const raw = Math.max(needed[i + 1]!, exitKwh[i]!) - best;
     needed[i] = Math.min(b.capacityKwh, Math.max(minKwh, raw));
   }
   // keep[i] — те саме, але без дозаряду від мережі: поки світло є, батарея лише тримає
@@ -134,8 +157,54 @@ export function makePlan(input: PlanInput): Plan {
   for (let i = steps.length - 1; i >= 0; i--) {
     const s = steps[i]!;
     const delta = s.outage ? passiveDelta(s) : Math.max(0, passiveDelta(s));
-    keep[i] = Math.min(b.capacityKwh, Math.max(minKwh, keep[i + 1]! - delta));
+    keep[i] = Math.min(b.capacityKwh, Math.max(minKwh, Math.max(keep[i + 1]!, exitKwh[i]!) - delta));
   }
+
+  // Графіка немає, а світло є: батарея має весь час бути готова до відключення, що почнеться
+  // просто зараз, а не лише о `unknown.from`. Інакше після півночі вона живила б будинок
+  // і до справжнього відключення спорожніла б.
+  const ready = new Map<number, number>();
+  if (input.unknown) {
+    const { from, sequences } = input.unknown;
+    const deltas = new Map<number, number>();
+    const deltaAt = (ts: number) => {
+      let d = deltas.get(ts);
+      if (d === undefined) {
+        d = passiveDelta({ ts, outage: null, net: (input.solar(ts) - input.load(ts)) * STEP_H });
+        deltas.set(ts, d);
+      }
+      return d;
+    };
+    const needAt = (start: number, parts: { offset: number; duration: number }[]) => {
+      let need = minKwh;
+      const last = parts.at(-1);
+      if (!last) return need;
+      for (let t = last.offset + last.duration - STEP; t >= 0; t -= STEP) {
+        const dark = parts.find((p) => t >= p.offset && t < p.offset + p.duration);
+        if (dark && t + STEP >= dark.offset + dark.duration) {
+          need = Math.max(need, endKwh(start + dark.offset, start + dark.offset + dark.duration));
+        }
+        const d = deltaAt(start + t);
+        need = Math.min(b.capacityKwh, Math.max(minKwh, need - (dark ? d : Math.max(d, maxStepCharge))));
+      }
+      return need;
+    };
+    let next = minKwh;
+    for (const { ts } of steps.toReversed()) {
+      if (ts < from) break;
+      // Якщо згодом знадобиться більше, починаємо дозаряд завчасно.
+      next = Math.max(next - maxStepCharge, ...sequences.map((parts) => needAt(ts, parts)));
+      ready.set(ts, next);
+    }
+  }
+  const withReady = (goals: Goal[]): Goal[] =>
+    goals.map((g) => {
+      const kwh = ready.get(g.ts);
+      // Таблиця добова: рівень на кінець доби наперед за годинником збігається із «зараз»
+      // і змусив би дозаряджати вже сьогодні. Він перерахується, коли той час наблизиться.
+      if (kwh !== undefined && g.ts >= now + 20 * HOUR) return { ts: g.ts, level: null };
+      return kwh === undefined ? g : { ts: g.ts, level: { soc: toSoc(level(kwh)), grid: true, floor: toSoc(kwh), possible: true } };
+    });
 
   const simulate = (mode: "current" | "planned") => {
     const forecasts: OutageForecast[] = [];
@@ -174,7 +243,7 @@ export function makePlan(input: PlanInput): Plan {
       }
 
       const reserveKwh = (ts: number) => toKwh(input.reserve(ts));
-      const target = Math.max(needed[end]!, reserveKwh(endTs));
+      const target = level(Math.max(needed[end]!, reserveKwh(endTs)));
       const w: GridWindow = {
         start: startTs,
         end: endTs,
@@ -202,7 +271,7 @@ export function makePlan(input: PlanInput): Plan {
           const want = Math.max(target - solarAhead, reserveKwh(s.ts));
           charging = kwh < want - 1e-6;
           // Інакше — віддавати в будинок те, що до відключень не знадобиться.
-          goal = charging ? want : Math.max(keep[i]!, reserveKwh(s.ts));
+          goal = level(charging ? want : Math.max(keep[i]!, reserveKwh(s.ts)));
         }
         goals.push({ ts: s.ts, level: { soc: toSoc(goal), grid: charging, floor: toSoc(floor) } });
         trajectory.push({ ts: s.ts, soc: toSoc(kwh) });
@@ -232,7 +301,7 @@ export function makePlan(input: PlanInput): Plan {
     currentSocAt: currentSoc && ((ts) => currentSoc.get(ts)),
     planned: planned.forecasts,
     windows: planned.windows,
-    goals: planned.goals,
+    goals: withReady(planned.goals),
     trajectory: planned.trajectory,
     neededSocAt: (ts) => toSoc(needed[Math.max(0, Math.min(steps.length, Math.ceil((ts - now) / STEP)))] ?? minKwh),
   };

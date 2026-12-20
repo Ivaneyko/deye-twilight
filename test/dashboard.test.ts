@@ -48,7 +48,7 @@ test("сторінка рендериться з даними й екранує 
       schedule: { days: [], outages: [outage], knownUntil: kyivToEpoch("2026-12-16"), recentSequences: [] },
       load: () => 0.5, solar: () => 0, solarFactorToday: 0.13, calibration: null, warnings: [],
     },
-    look: { outages: [outage], until: now + 24 * 3600_000, forecastFrom: kyivToEpoch("2026-12-16"), assumedLabel: "4,5 год", notes: [] },
+    look: { outages: [outage], until: now + 24 * 3600_000, forecastFrom: kyivToEpoch("2026-12-16"), sequences: [], assumedLabel: "4,5 год", notes: [] },
     plan,
     history: [{ ts: now - 3600_000, loadKw: 0.4, solarKw: 0, soc: 52 }, { ts: now, loadKw: 0.5, solarKw: 0, soc: 50 }],
     days: [{ date: "2026-12-14", consumptionKwh: 12, purchaseKwh: 4.4, generationKwh: 0.6 }],

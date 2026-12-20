@@ -96,8 +96,8 @@ export function statusText(snap: Snapshot, paused: boolean, live: boolean, role:
   if (fromBattery >= NOISE_KW) {
     const runtime = duration(roughly(runtimeMs(snap.soc, minSoc, fromBattery)));
     const lasts = `атареї вистачить на ${runtime.startsWith("понад") ? runtime : `~${runtime}`}`;
-    const pace = solarNow >= NOISE_KW ? "за такого споживання й сонця" : "за такого споживання";
-    lines.push(snap.gridOn === false ? `⏱ Б${lasts} ${pace}` : `⏱ Якщо світло зникне, б${lasts} ${pace}`);
+    const pace = solarNow >= NOISE_KW ? "якщо споживання й сонце не зміняться" : "якщо споживання не зміниться";
+    lines.push(snap.gridOn === false ? `⏱ Б${lasts}, ${pace}` : `⏱ Якщо світло зникне зараз, б${lasts}, ${pace}`);
   }
 
   // Сонце: зараз, від ранку (лічильник інвертора) і скільки обережно чекаємо до вечора.
@@ -132,7 +132,7 @@ export function statusText(snap: Snapshot, paused: boolean, live: boolean, role:
         "",
         `🌙 <b>Графіка на ${kyivDate(possible.start) === kyivDate(now) ? "решту дня" : "завтра"} ще немає</b>`,
         `      готуюся до найважчого за останні тижні: з ${clock(look.forecastFrom!)}, ${esc(look.assumedLabel)}`,
-        `      батарея на початок ~${pct(possible.socStart)}  ${ok}`,
+        `      батарея ${pct(possible.socStart)} → ${pct(possible.socEnd)}  ${ok}`,
       );
     }
     const charge = plan.windows.find((w) => w.chargeStart !== null);

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { calibrate, loadProfile, quantile, solarRatios, todaySolarFactor, type Sample } from "../src/calibration.ts";
+import { calibrate, extraLoadKwh, hourlyHistory, loadProfile, quantile, solarRatios, todaySolarFactor, type Sample } from "../src/calibration.ts";
 import { HOUR, kyivHour, kyivToEpoch, MINUTE } from "../src/time.ts";
 
 const at = (date: string, h: number, m = 0) => kyivToEpoch(date, h * 60 + m);
@@ -39,7 +39,7 @@ test("мало днів для оцінки сонця — обережні зн
 });
 
 test("сонце сьогодні — за фактом від ранку, у межах обережна…звична", () => {
-  const cal = { date: "", loadKw: [], solarLow: 0.13, solarTypical: 0.46, solarDays: 15 };
+  const cal = { date: "", loadKw: [], history: { from: 0, kw: [] }, solarLow: 0.13, solarTypical: 0.46, solarDays: 15 };
   expect(todaySolarFactor(cal, null, 5)).toBe(0.13);
   expect(todaySolarFactor(cal, 1, 0.2)).toBe(0.13); // прогноз ще нічого не обіцяв
   expect(todaySolarFactor(cal, 0.1, 4)).toBe(0.13); // похмуро
@@ -52,4 +52,16 @@ test("квантиль", () => {
   expect(quantile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.9)).toBe(9);
   expect(quantile([7], 0.2)).toBe(7);
   expect(HOUR).toBe(3600_000);
+});
+
+test("запас на відключення — з найважчого такого ж проміжку в історії", () => {
+  const from = kyivToEpoch("2026-12-01");
+  const H = 3600_000;
+  const samples = Array.from({ length: 5 * 24 }, (_, h) => ({ ts: from + h * H, loadKw: 0.2, solarKw: 0, soc: 50 }));
+  samples[2 * 24 + 5]!.loadKw = 2.2; // 03.12 о 05:00 хтось готував
+  const history = hourlyHistory(samples);
+  const extra = (a: number, b: number) => extraLoadKwh(history, () => 0.2, from + 10 * 24 * H + a * H, from + 10 * 24 * H + b * H);
+  expect(extra(1, 5)).toBeCloseTo(2); // з поправкою на годину пізніше готування потрапляє
+  expect(extra(5, 5.5)).toBeCloseTo(1);
+  expect(extra(12, 16)).toBe(0);
 });

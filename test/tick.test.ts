@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Snapshot } from "../src/engine.ts";
 import { emptyState } from "../src/state.ts";
+import { slotAt } from "../src/planner.ts";
 import { errorMessage, tick } from "../src/tick.ts";
 import type { InverterSettings } from "../src/deye.ts";
 import { kyivToEpoch } from "../src/time.ts";
@@ -141,4 +142,49 @@ test("коротке велике споживання (чайник) не тр�
     snap({ now: outage.start + minutes * 60_000, gridOn: false, ...over });
   const kettle = tick(during(60, { soc: 40, loadKwNow: 2.5 }), emptyState());
   expect(tick(during(75, { soc: 39, loadKwNow: 0.4 }), kettle.state).broadcast).toEqual([]);
+});
+
+const fourHours = { source: 0, parts: [{ offset: 0, duration: 4 * 3600_000 }] };
+const unknownFrom = (knownUntil: number) => ({ days: [], outages: [], knownUntil, recentSequences: [fourHours] });
+
+test("графіка немає, світло є: заряд тримаємо й після півночі, а не віддаємо до мінімуму", () => {
+  const midnight = kyivToEpoch("2026-12-16");
+  // 4 год по 0,55 кВт ≈ 14% + мінімум 25% + запізнення світла ≈ 1% → 45%.
+  const evening = tick(snap({ soc: 45, settings: settings(25), schedule: unknownFrom(midnight) }), emptyState(), { live: true });
+  for (const h of [0, 3, 6, 12]) {
+    expect(slotAt(evening.write!.table, midnight + h * 3600_000)).toMatchObject({ soc: 45, gridCharge: true });
+  }
+  // О 03:00 графіка досі немає, а в інверторі стара таблиця «віддати до 25%»: виправляємо негайно.
+  const night = tick(
+    snap({ now: midnight + 3 * 3600_000, soc: 30, settings: settings(25), schedule: unknownFrom(midnight) }),
+    { ...emptyState(), writes: [midnight + 2.75 * 3600_000] }, { live: true },
+  );
+  expect(slotAt(night.write!.table, midnight + 3 * 3600_000)).toMatchObject({ soc: 45, gridCharge: true });
+});
+
+test("графіка немає: можливе відключення, що зсувається, не спамить щочверть години", () => {
+  const midnight = kyivToEpoch("2026-12-16");
+  const at = (min: number) => snap({ now: midnight + min * 60_000, soc: 27, settings: settings(25), schedule: unknownFrom(midnight) });
+  const first = tick(at(60), emptyState(), { live: true });
+  expect(first.messages.filter((m) => m.startsWith("🔴"))).toHaveLength(1);
+  expect(tick(at(75), first.state, { live: true }).messages.filter((m) => m.startsWith("🔴"))).toEqual([]);
+});
+
+test("графіка немає: за ніч таблицю майже не переписує", () => {
+  const midnight = kyivToEpoch("2026-12-16");
+  // Ранок важчий за ніч, тож рівні впродовж доби різні.
+  const load = (ts: number) => (((ts - midnight) / 3600_000 + 24) % 24 < 7 ? 0.23 : 1);
+  let state = emptyState();
+  let slots = settings(25).slots;
+  let writes = 0;
+  for (let t = midnight; t < midnight + 8 * 3600_000; t += 15 * 60_000) {
+    const r = tick(snap({ now: t, soc: 60, load, settings: { ...settings(25), slots }, schedule: unknownFrom(midnight) }), state, { live: true });
+    state = r.state;
+    if (r.write) {
+      writes++;
+      slots = r.write.table;
+      state.writes.push(t);
+    }
+  }
+  expect(writes).toBeLessThanOrEqual(3);
 });

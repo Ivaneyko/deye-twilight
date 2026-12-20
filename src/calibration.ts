@@ -14,6 +14,8 @@ export interface Calibration {
   date: string;
   /** Споживання для кожної години доби (кВт), яке не перевищується 9 днів з 10. */
   loadKw: number[];
+  /** Споживання за кожну годину історії поспіль (кВт), від `from`; null — замірів немає. */
+  history: { from: number; kw: (number | null)[] };
   /** Частка прогнозу сонця, яку панелі дають щонайменше 4 дні з 5. */
   solarLow: number;
   /** Звичайна (медіанна) частка прогнозу сонця. */
@@ -61,6 +63,48 @@ export function loadProfile(samples: Sample[]): number[] {
   return byHour.map((list) => (list.length ? quantile(list, LOAD_QUANTILE) : fallback));
 }
 
+export function hourlyHistory(samples: Sample[]): Calibration["history"] {
+  const from = kyivToEpoch(kyivDate(Math.min(...samples.map((s) => s.ts))));
+  const hours = Map.groupBy(samples, (s) => Math.floor((s.ts - from) / HOUR));
+  const kw = Array.from({ length: Math.max(...hours.keys()) + 1 }, (_, h) => {
+    const list = hours.get(h);
+    return list ? Math.round((list.reduce((sum, s) => sum + s.loadKw, 0) / list.length) * 1000) / 1000 : null;
+  });
+  return { from, kw };
+}
+
+/**
+ * Скільки кВт·год понад прогноз `load` будинок справді витратив би за відключення start–end
+ * у найважчий із днів історії. Звичні справи (плита, насос) щодня зсуваються, тож дивимося
+ * й на годину раніше та пізніше.
+ */
+export function extraLoadKwh(history: Calibration["history"], load: PowerForecast, start: number, end: number): number {
+  const spread = (from: number, kwAt: (hour: number) => number | null | undefined) => {
+    let kwh = 0;
+    for (let t = from; t < from + end - start; ) {
+      const hour = Math.floor((t - history.from) / HOUR);
+      const next = Math.min(from + end - start, history.from + (hour + 1) * HOUR);
+      const kw = kwAt(hour);
+      if (kw == null) return null; // неповний день нічого не доводить
+      kwh += (kw * (next - t)) / HOUR;
+      t = next;
+    }
+    return kwh;
+  };
+  const expected = spread(start, (hour) => load(history.from + hour * HOUR))!;
+  let worst = 0;
+  const days = Math.ceil(history.kw.length / 24);
+  const sinceMidnight = (((start - history.from) % (24 * HOUR)) + 24 * HOUR) % (24 * HOUR);
+  for (let d = 0; d < days; d++) {
+    for (const shift of [-HOUR, 0, HOUR]) {
+      const from = history.from + d * 24 * HOUR + sinceMidnight + shift;
+      if (from < history.from) continue;
+      worst = Math.max(worst, spread(from, (hour) => history.kw[hour]) ?? 0);
+    }
+  }
+  return Math.max(0, worst - expected);
+}
+
 /**
  * Частка прогнозу, яку панелі справді дали, по днях. `potential` — що обіцяв
  * прогноз для твоїх панелей (кВт). Дні, коли батарея була повна, пропускаємо:
@@ -85,6 +129,7 @@ export function calibrate(samples: Sample[], potential: PowerForecast | null, to
   return {
     date: today,
     loadKw: loadProfile(samples),
+    history: hourlyHistory(samples),
     solarLow: enough ? Math.min(1, quantile(ratios, SOLAR_QUANTILE)) : FALLBACK_SOLAR.low,
     solarTypical: enough ? Math.min(1, quantile(ratios, 0.5)) : FALLBACK_SOLAR.typical,
     solarDays: ratios.length,
