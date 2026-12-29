@@ -70,6 +70,7 @@ export async function setWebhook(url: string): Promise<void> {
     { command: "inverter", description: "Налаштування інвертора" },
   ];
   const control = [
+    { command: "full", description: "Зарядити батарею до 100% сьогодні" },
     { command: "stop", description: "Поставити автоматику на паузу" },
     { command: "start", description: "Увімкнути автоматику" },
   ];

@@ -8,11 +8,14 @@ import { tick } from "../src/tick.ts";
 function memoryStore(): Store {
   let state = emptyState();
   let paused = false;
+  let full: number | null = null;
   return {
     load: async () => structuredClone(state),
     save: async (s) => void (state = structuredClone(s)),
     isPaused: async () => paused,
     setPaused: async (p) => void (paused = p),
+    fullUntil: async () => full,
+    setFullUntil: async (u) => void (full = u),
     firstSeenToday: async () => true,
   };
 }
@@ -182,4 +185,25 @@ test("/status показує, звідки будинок бере енергі�
 test("/status: світла немає поза графіком — не пише «усе гаразд»", async () => {
   const text = await handleCommand("/status", { store: memoryStore(), snapshot: async () => ({ ...snap(), gridOn: false }), live: false });
   expect(text.split("\n")[0]).toContain("Світла немає, хоча за графіком мало б бути");
+});
+
+test("/full: замовляє заряд до 100% до кінця дня, /full off скасовує, глядачу недоступно", async () => {
+  const store = memoryStore();
+  const deps = {
+    store, live: true, now: () => now,
+    snapshot: async (_: unknown, o?: { fullUntil?: number | null }) => ({ ...snap(), fullUntil: o?.fullUntil ?? null }),
+  };
+  const reply = await handleCommand("/full", deps);
+  expect(reply).toContain("до 100%");
+  expect(reply).toContain("Зараз 58%");
+  expect(await store.fullUntil()).toBe(kyivToEpoch("2026-12-16"));
+  const status = await handleCommand("/status", deps);
+  expect(status).toContain("Заряджаю до 100%");
+  expect(await handleCommand("/full off", deps)).toContain("Скасовано");
+  expect(await store.fullUntil()).toBeNull();
+  expect(await handleCommand("/full", { ...deps, role: "viewer" as const })).toContain("лише власнику");
+  expect(await store.fullUntil()).toBeNull();
+  expect(await handleCommand("/full", { ...deps, snapshot: async () => ({ ...snap(), soc: 100 }) })).toContain("вже заряджена");
+  await store.setPaused(true);
+  expect(await handleCommand("/full", deps)).toContain("автоматика на паузі");
 });

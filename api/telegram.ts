@@ -41,7 +41,7 @@ export async function POST(request: Request): Promise<Response> {
     }
     try {
       const state = await store.load();
-      const snap = await snapshot(state, { readSettings: false });
+      const snap = await snapshot(state, { readSettings: false, fullUntil: await store.fullUntil() });
       if (callback.data === "inverter") {
         await answerCallback(callback.id);
         await telegram(chatId)(inverterText(snap, state, config.live), { html: true });

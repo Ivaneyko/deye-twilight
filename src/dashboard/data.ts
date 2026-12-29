@@ -20,8 +20,8 @@ export interface DashboardData {
 
 export async function loadDashboard(): Promise<DashboardData> {
   const store = defaultStore();
-  const [state, paused] = await Promise.all([store.load(), store.isPaused()]);
-  const snap = await snapshot(state, { readSettings: false });
+  const [state, paused, fullUntil] = await Promise.all([store.load(), store.isPaused(), store.fullUntil()]);
+  const snap = await snapshot(state, { readSettings: false, fullUntil });
   const today = kyivDate(snap.now);
   const deye = await Deye.connect();
   const [samples, days] = await Promise.all([

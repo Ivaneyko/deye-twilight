@@ -1,7 +1,7 @@
 import { config } from "./config.ts";
 import { applyTable, type Apply } from "./control.ts";
 import { dashboardToken, LINK_DAYS } from "./dashboard/auth.ts";
-import { outlook, planFor, type Cache, type Snapshot, type SnapshotOptions } from "./engine.ts";
+import { fullChargeActive, outlook, planFor, type Cache, type Snapshot, type SnapshotOptions } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import { addDays, HOUR, kyivDate, kyivToEpoch } from "./time.ts";
 import type { State, Store } from "./state.ts";
@@ -13,7 +13,7 @@ export type Role = "owner" | "viewer";
 
 const VIEWER_HELP =
   "Команди:\n/status — батарея, світло і наступне відключення\n/dashboard — посилання на дашборд\n/inverter — налаштування інвертора";
-const HELP = `${VIEWER_HELP}\n/stop — поставити автоматику на паузу\n/start — увімкнути автоматику`;
+const HELP = `${VIEWER_HELP}\n/full — зарядити батарею до 100% сьогодні (/full off — скасувати)\n/stop — поставити автоматику на паузу\n/start — увімкнути автоматику`;
 
 export interface BotDeps {
   store: Store;
@@ -29,6 +29,10 @@ export interface BotDeps {
 }
 
 const DAY = 24 * 3600_000;
+
+/** Скільки заряджатися до 100% лише від мережі (сонце скоротить). */
+const fullChargeMs = (soc: number) =>
+  ((((100 - soc) / 100) * config.battery.capacityKwh) / (config.battery.chargeKw * config.battery.chargeEfficiency)) * HOUR;
 /** Менші потоки — похибка замірів і власне споживання інвертора. */
 const NOISE_KW = 0.05;
 /** Оцінка часу не точніша за 10 хв; коротку не округлюємо. */
@@ -136,9 +140,13 @@ export function statusText(snap: Snapshot, paused: boolean, live: boolean, role:
       );
     }
     const charge = plan.windows.find((w) => w.chargeStart !== null);
-    if (charge) {
+    if (charge && !fullChargeActive(snap)) {
       lines.push(`⚡️ Дозаряджу від мережі ${when(charge.chargeStart!, charge.chargeEnd!, now)} до ${pct(charge.targetSoc)}`);
     }
+  }
+
+  if (fullChargeActive(snap)) {
+    lines.push("", `⚡️ <b>Заряджаю до 100%</b> (попросили через /full), орієнтовно до ${clock(now + fullChargeMs(snap.soc))}`);
   }
 
   if (role === "owner") {
@@ -186,7 +194,7 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
   const live = deps.live ?? config.live;
   const role = deps.role ?? "owner";
 
-  if (role === "viewer" && (command === "/stop" || command === "/start")) {
+  if (role === "viewer" && (command === "/stop" || command === "/start" || command === "/full")) {
     return command === "/start" ? `Привіт! ${VIEWER_HELP}` : "Ця команда доступна лише власнику.";
   }
 
@@ -222,6 +230,26 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
       : "Пробний режим: в інвертор нічого не пише.";
     return `${wasPaused ? "▶️ Автоматику увімкнено." : "Автоматика працює."} ${mode}\n\n${HELP}`;
   }
+  if (command === "/full") {
+    const now = (deps.now ?? Date.now)();
+    if (text.trim().split(/\s+/)[1]?.toLowerCase() === "off") {
+      const was = await store.fullUntil();
+      await store.setFullUntil(null);
+      return was && was > now
+        ? "Скасовано: автоматика повертається до звичайного режиму в найближчому запуску (до 15 хв)."
+        : "Заряд до 100% і так не замовлено.";
+    }
+    const state = await store.load();
+    const snap = await deps.snapshot(state, { readSettings: false });
+    if (snap.soc >= 100) return "🔋 Батарея вже заряджена до 100%.";
+    await store.setFullUntil(kyivToEpoch(addDays(kyivDate(now), 1)));
+    return [
+      `⚡️ Заряджу батарею до 100% від мережі й сонця. Зараз ${pct(snap.soc)}, орієнтовно до ${clock(now + fullChargeMs(snap.soc))}.`,
+      "Таблиця оновиться в найближчому запуску (до 15 хв). Коли заповниться — повернуся до звичайного режиму.",
+      "Якщо до кінця дня не встигне, теж повернуся. /full off — скасувати.",
+      ...((await store.isPaused()) ? ["⏸ Але автоматика на паузі: заряд почнеться після /start."] : []),
+    ].join("\n");
+  }
   if (command === "/dashboard") {
     if (!deps.baseUrl) return "Адреса дашборду невідома.";
     const now = (deps.now ?? Date.now)();
@@ -229,8 +257,8 @@ export async function handleCommand(text: string, deps: BotDeps): Promise<string
     return `📊 Дашборд (посилання діє ${LINK_DAYS} днів, не пересилай стороннім):\n${esc(url)}`;
   }
   if (command === "/status") {
-    const [state, paused] = await Promise.all([store.load(), store.isPaused()]);
-    const snap = await deps.snapshot(state, { readSettings: false });
+    const [state, paused, fullUntil] = await Promise.all([store.load(), store.isPaused(), store.fullUntil()]);
+    const snap = await deps.snapshot(state, { readSettings: false, fullUntil });
     return statusText(snap, paused, live, role);
   }
   if (command === "/inverter") {

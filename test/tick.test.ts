@@ -188,3 +188,21 @@ test("графіка немає: за ніч таблицю майже не пе
   }
   expect(writes).toBeLessThanOrEqual(3);
 });
+
+test("/full: дозаряд до 100% негайно, а коли заповнилась чи минув термін — звичайний режим", () => {
+  const until = kyivToEpoch("2026-12-16", 23 * 60);
+  const charging = tick(snap({ soc: 55, settings: settings(25), fullUntil: until }), emptyState(), { live: true });
+  expect(slotAt(charging.write!.table, now)).toMatchObject({ soc: 100, gridCharge: true });
+  expect(charging.fullDone).toBe(false);
+  const full = tick(snap({ soc: 100, settings: settings(25), fullUntil: until }), emptyState(), { live: true });
+  expect(full.fullDone).toBe(true);
+  expect(full.messages).toContain("🔋 Батарею заряджено до 100%.");
+  expect(slotAt(full.write!.table, now).soc).toBeLessThan(100);
+  const late = tick(snap({ now: until, soc: 90, settings: settings(25), fullUntil: until }), emptyState(), { live: true });
+  expect(late.fullDone).toBe(true);
+  expect(late.messages).toContain("🔋 До 100% зарядити не встиг: зараз 90%.");
+  expect(tick(snap(), emptyState()).fullDone).toBe(false);
+  // Графіка немає: рівні готовності до відключення не скасовують /full.
+  const unknown = tick(snap({ soc: 55, settings: settings(25), fullUntil: until, schedule: unknownFrom(now) }), emptyState(), { live: true });
+  expect(slotAt(unknown.write!.table, now)).toMatchObject({ soc: 100, gridCharge: true });
+});

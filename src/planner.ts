@@ -199,7 +199,9 @@ export function makePlan(input: PlanInput): Plan {
   }
   const withReady = (goals: Goal[]): Goal[] =>
     goals.map((g) => {
-      const kwh = ready.get(g.ts);
+      const held = ready.get(g.ts);
+      // Готовність не скасовує вищої нижньої межі (напр. /full — до 100%).
+      const kwh = held === undefined ? undefined : Math.max(held, toKwh(input.reserve(g.ts)));
       // Таблиця добова: рівень на кінець доби наперед за годинником збігається із «зараз»
       // і змусив би дозаряджати вже сьогодні. Він перерахується, коли той час наблизиться.
       if (kwh !== undefined && g.ts >= now + 20 * HOUR) return { ts: g.ts, level: null };

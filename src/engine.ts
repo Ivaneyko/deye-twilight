@@ -34,6 +34,8 @@ export interface Snapshot {
   solarFactorToday: number;
   calibration: Calibration | null;
   warnings: string[];
+  /** До цього моменту власник попросив зарядити до 100% (/full). */
+  fullUntil?: number | null;
 }
 
 export interface Cache {
@@ -50,6 +52,7 @@ export interface SnapshotOptions {
    * завжди (йому потрібна правда перед записом), бот і дашборд — з кешу.
    */
   readSettings?: boolean;
+  fullUntil?: number | null;
 }
 
 /** Профіль споживання й частка сонця з власної історії станції (раз на добу). */
@@ -65,7 +68,7 @@ async function loadCalibration(deye: Deye, today: string, warnings: string[]): P
   return calibrate(samples, past, today);
 }
 
-export async function snapshot(cache: Cache = {}, { readSettings = true }: SnapshotOptions = {}): Promise<Snapshot> {
+export async function snapshot(cache: Cache = {}, { readSettings = true, fullUntil = null }: SnapshotOptions = {}): Promise<Snapshot> {
   const now = Math.floor(Date.now() / (5 * MINUTE)) * 5 * MINUTE;
   const today = kyivDate(now);
   const warnings: string[] = [];
@@ -119,6 +122,7 @@ export async function snapshot(cache: Cache = {}, { readSettings = true }: Snaps
     solarFactorToday: factorToday,
     calibration,
     warnings,
+    fullUntil,
   };
 }
 
@@ -220,6 +224,9 @@ export function describeSequence(sequence: Sequence): string {
   return parts.join(", ") + date;
 }
 
+/** Чи діє ще прохання /full зарядити до 100%. */
+export const fullChargeActive = (snap: Snapshot) => snap.fullUntil != null && snap.now < snap.fullUntil && snap.soc < 100;
+
 /** Нижче цього рівня план не опускає батарею. */
 export const floorSoc = (snap: Snapshot) =>
   Math.max(snap.settings?.minSoc ?? config.battery.minSoc, config.battery.emergencySoc ?? 0);
@@ -248,7 +255,8 @@ function planInput(snap: Snapshot, outages: Interval[], until: number): PlanInpu
     load,
     solar: snap.solar,
     battery: { ...config.battery, minSoc: snap.settings?.minSoc ?? config.battery.minSoc },
-    reserve: () => floor,
+    // /full: до 100% від мережі, поки не зарядиться або не мине термін.
+    reserve: (ts) => (fullChargeActive(snap) && ts < snap.fullUntil! ? 100 : floor),
     currentSlots: snap.settings?.touOn ? snap.settings.slots : null,
     extraKwh,
     tableLevels: true,

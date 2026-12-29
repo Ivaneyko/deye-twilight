@@ -53,12 +53,16 @@ export interface Store {
    */
   isPaused(): Promise<boolean>;
   setPaused(paused: boolean): Promise<void>;
+  /** До якого моменту власник попросив зарядити батарею до 100% (/full); окремо від стану з тієї ж причини. */
+  fullUntil(): Promise<number | null>;
+  setFullUntil(until: number | null): Promise<void>;
   /** true — уперше за добу (щоб не повідомляти про той самий чат щоразу). */
   firstSeenToday(key: string): Promise<boolean>;
 }
 
 const KEY = "deye-twilight:state";
 const PAUSED_KEY = "deye-twilight:paused";
+const FULL_KEY = "deye-twilight:full-until";
 
 /** Upstash Redis через REST: на Vercel файлову систему між запусками не зберегти. */
 export function redisStore(url: string, token: string): Store {
@@ -86,6 +90,13 @@ export function redisStore(url: string, token: string): Store {
     async setPaused(paused) {
       await call(paused ? ["SET", PAUSED_KEY, "1"] : ["DEL", PAUSED_KEY]);
     },
+    async fullUntil() {
+      const raw = await call(["GET", FULL_KEY]);
+      return raw == null ? null : Number(raw);
+    },
+    async setFullUntil(until) {
+      await call(until === null ? ["DEL", FULL_KEY] : ["SET", FULL_KEY, String(until)]);
+    },
     async firstSeenToday(key) {
       return (await call(["SET", `deye-twilight:seen:${key}`, "1", "NX", "EX", 86400])) === "OK";
     },
@@ -94,8 +105,14 @@ export function redisStore(url: string, token: string): Store {
 
 export function fileStore(path: string): Store {
   const pausedFile = Bun.file(`${path}.paused`);
+  const fullFile = Bun.file(`${path}.full`);
   const seen = new Set<string>();
   return {
+    fullUntil: async () => ((await fullFile.exists()) ? Number(await fullFile.text()) : null),
+    async setFullUntil(until) {
+      if (until !== null) await Bun.write(fullFile, String(until));
+      else if (await fullFile.exists()) await fullFile.delete();
+    },
     firstSeenToday: async (key) => !seen.has(key) && Boolean(seen.add(key)),
     isPaused: () => pausedFile.exists(),
     async setPaused(paused) {

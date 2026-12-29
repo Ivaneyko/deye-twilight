@@ -30,9 +30,10 @@ export async function runOnce(
   let store: Store;
   let state: State;
   let paused: boolean;
+  let fullUntil: number | null;
   try {
     store = defaultStore();
-    [state, paused] = await Promise.all([store.load(), store.isPaused()]);
+    [state, paused, fullUntil] = await Promise.all([store.load(), store.isPaused(), store.fullUntil()]);
   } catch (e) {
     await notify(`⚠️ Автоматика не може запуститися: ${(e as Error).message}`).catch(() => {});
     throw e;
@@ -42,7 +43,7 @@ export async function runOnce(
   }
   if (trigger === "precise") state.preciseRunAt = Date.now();
   try {
-    const snap = await snapshot(state);
+    const snap = await snapshot(state, { fullUntil });
     const result = tick(snap, state, { paused, live });
     result.state.lastError = null;
     const messages = [...result.messages];
@@ -76,6 +77,7 @@ export async function runOnce(
       }
     }
 
+    if (result.fullDone) await store.setFullUntil(null);
     for (const text of messages) await notify(text);
     if (result.scheduleNews) await broadcast(result.scheduleNews, { html: true });
     for (const text of result.broadcast) await broadcast(text);

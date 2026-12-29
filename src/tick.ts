@@ -1,5 +1,5 @@
 import { config } from "./config.ts";
-import { floorSoc, outlook, overdueOutage, planFor, type Snapshot } from "./engine.ts";
+import { floorSoc, fullChargeActive, outlook, overdueOutage, planFor, type Snapshot } from "./engine.ts";
 import { clock, day, pct, range } from "./format.ts";
 import type { TouSlot } from "./planner.ts";
 import { scheduleKeyOf, scheduleNews } from "./scheduleNews.ts";
@@ -41,6 +41,8 @@ export interface TickResult {
   broadcast: string[];
   /** Зміни в графіку відключень, для всіх; розмітка Telegram HTML. */
   scheduleNews: string | null;
+  /** /full виконано або термін минув: run.ts прибирає прохання. */
+  fullDone: boolean;
   /** Що записати в інвертор; запис і повідомлення про нього робить run.ts. */
   write: { table: TouSlot[]; summary: string; reason: string } | null;
 }
@@ -71,6 +73,13 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
 
   // Попередження (не прочитали інвертор, немає прогнозу) — те саме не частіше разу на годину.
   for (const warning of snap.warnings) once(`warn:${warning}:${Math.floor(snap.now / 3600_000)}`, `⚠️ ${warning}`);
+
+  const fullDone = snap.fullUntil != null && !fullChargeActive(snap);
+  if (fullDone) {
+    messages.push(
+      snap.soc >= 100 ? "🔋 Батарею заряджено до 100%." : `🔋 До 100% зарядити не встиг: зараз ${pct(snap.soc)}.`,
+    );
+  }
 
   const look = outlook(snap);
   if (snap.gridOn === false && look.notes.some((n) => n.includes("поза графіком"))) {
@@ -189,7 +198,7 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   for (const [key, at] of Object.entries(next.alerts)) {
     if (snap.now - at > 3 * DAY) delete next.alerts[key];
   }
-  return { state: next, messages, broadcast, scheduleNews: news, write };
+  return { state: next, messages, broadcast, scheduleNews: news, write, fullDone };
 }
 
 /** Помилки повідомляємо не частіше ніж раз на годину, якщо текст той самий. */
