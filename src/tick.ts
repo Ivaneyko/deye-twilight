@@ -175,14 +175,16 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
   if (live && snap.settings && !snap.settings.touOn) {
     once(`touoff:${day(snap.now)}`, "⚠️ Time of Use в інверторі вимкнено: автоматика нічого не записує.");
   } else if (table && !redundant) {
+    // Можливі відключення зсуваються разом із часом, тож годин не називаємо.
     const forecast = plan.planned
+      .filter((f) => !label(f.start))
       .map((f) => `${range(f.start, f.end)}${label(f.start)}: ${pct(f.socStart)} → ${pct(f.socEnd)} ${f.emptyAt ? "✗" : "✓"}`)
       .join("\n");
     const summary =
       `${formatTable(table)}\nПричина: ${reason!.text}\nЗараз ${pct(snap.soc)}.` +
       (forecast ? `\n\nВідключення:\n${forecast}` : "") +
       (look.forecastFrom !== null && plan.planned.some((f) => f.start >= look.forecastFrom!)
-        ? `\n(можливе — графіка ще немає, готуюся до відключень одразу після відомого графіка: ${look.assumedLabel})`
+        ? `\n\nДалі графіка ще немає: батарея весь час готова до відключення (${look.assumedLabel}).`
         : "");
     if (live) {
       // Перед першим записом запам'ятовуємо таблицю користувача, щоб /stop її повернув.

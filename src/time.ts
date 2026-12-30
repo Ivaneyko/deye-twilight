@@ -12,9 +12,22 @@ const parts = new Intl.DateTimeFormat("en-CA", {
   minute: "2-digit",
 });
 
+/**
+ * Intl повільний, а план питає годину для тих самих моментів тисячі разів за запуск.
+ * Київський зсув кратний хвилині, тож кешуємо по хвилинах.
+ */
+const cache = new Map<number, { date: string; hour: number; minute: number }>();
+
 function kyivParts(ts: number) {
-  const p = Object.fromEntries(parts.formatToParts(ts).map((x) => [x.type, x.value]));
-  return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour), minute: Number(p.minute) };
+  const key = Math.floor(ts / MINUTE);
+  let hit = cache.get(key);
+  if (!hit) {
+    const p = Object.fromEntries(parts.formatToParts(key * MINUTE).map((x) => [x.type, x.value]));
+    hit = { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour), minute: Number(p.minute) };
+    if (cache.size > 100_000) cache.clear();
+    cache.set(key, hit);
+  }
+  return hit;
 }
 
 export const kyivDate = (ts: number) => kyivParts(ts).date;

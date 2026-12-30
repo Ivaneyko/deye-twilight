@@ -146,11 +146,14 @@ export function updateReason(
     const ts = now + i * STEP;
     const slot = slotAt(current, ts);
     const expected = socAt?.(ts);
+    const readiness = `графіка досі немає, оновив рівні готовності до відключення з ${kyivTime(ts)}`;
     if (slot.soc < want.floor && (expected === undefined || expected < want.floor - 0.5)) {
+      if (want.possible) return { kind: "unsafe", text: readiness };
       const was = expected === undefined ? "" : ` (з поточною таблицею буде ~${Math.round(expected)}%)`;
       return { kind: "unsafe", text: `о ${kyivTime(ts)} заряд опуститься нижче потрібних ${want.floor}%${was}` };
     }
     if (want.grid && !(slot.gridCharge && slot.soc >= want.soc)) {
+      if (want.possible) return { kind: "unsafe", text: readiness };
       return { kind: "unsafe", text: `о ${kyivTime(ts)} треба дозарядити до ${want.soc}%` };
     }
     // На можливе відключення запас на крок більший — не привід переписувати таблицю.

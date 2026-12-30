@@ -170,23 +170,32 @@ test("графіка немає: можливе відключення, що з�
   expect(tick(at(75), first.state, { live: true }).messages.filter((m) => m.startsWith("🔴"))).toEqual([]);
 });
 
-test("графіка немає: за ніч таблицю майже не переписує", () => {
+test("графіка немає: за добу таблицю майже не переписує, а повідомлення зрозумілі", () => {
   const midnight = kyivToEpoch("2026-12-16");
   // Ранок важчий за ніч, тож рівні впродовж доби різні.
   const load = (ts: number) => (((ts - midnight) / 3600_000 + 24) % 24 < 7 ? 0.23 : 1);
   let state = emptyState();
   let slots = settings(25).slots;
   let writes = 0;
-  for (let t = midnight; t < midnight + 8 * 3600_000; t += 15 * 60_000) {
+  const summaries: string[] = [];
+  for (let t = midnight; t < midnight + 24 * 3600_000; t += 15 * 60_000) {
     const r = tick(snap({ now: t, soc: 60, load, settings: { ...settings(25), slots }, schedule: unknownFrom(midnight) }), state, { live: true });
     state = r.state;
     if (r.write) {
       writes++;
+      summaries.push(r.write.summary);
       slots = r.write.table;
       state.writes.push(t);
     }
   }
+  // Таблиця тримає рівні готовності майже на добу, тож за добу — щонайбільше три записи.
   expect(writes).toBeLessThanOrEqual(3);
+  // Зсувних годин «можливих» відключень не називає, причину пояснює.
+  for (const text of summaries) {
+    expect(text).not.toContain("(можливе)");
+    expect(text).toContain("батарея весь час готова до відключення (4 год)");
+  }
+  expect(summaries.slice(1).every((t) => t.includes("графіка досі немає, оновив рівні готовності"))).toBe(true);
 });
 
 test("/full: дозаряд до 100% негайно, а коли заповнилась чи минув термін — звичайний режим", () => {

@@ -85,7 +85,11 @@ export async function snapshot(cache: Cache = {}, { readSettings = true, fullUnt
     !readSettings && cache.settings && Date.now() - cache.settings.at < SETTINGS_FRESH_MS
       ? Promise.resolve(cache.settings.value)
       : deye.settings().catch((e: Error) => {
-          warnings.push(`Не вдалося прочитати налаштування інвертора: ${e.message}`);
+          // Стік виконує команди по черзі й буває зайнятий («Order is sending»): один невдалий
+          // запуск — не біда, наступний прочитає. Кажемо, лише якщо не читається понад годину.
+          if (!cache.settings || Date.now() - cache.settings.at > HOUR) {
+            warnings.push(`Не вдалося прочитати налаштування інвертора: ${e.message}`);
+          }
           return null;
         }),
     fetchSchedule(config.outageGroup, today),
