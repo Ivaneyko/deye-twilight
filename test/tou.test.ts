@@ -195,6 +195,13 @@ test("waste: «а треба» правдиве для всього назван
 test("готовність: таблиця без дозаряду — текст каже саме це, з очікуваним зарядом", () => {
   const table = [{ time: "00:00", soc: 100, gridCharge: false }];
   const plan = Array.from({ length: 288 }, () => ready(50));
-  expect(updateReason(table, plan, now, () => 40)!.text).toMatch(/^з \d\d:\d\d таблиця не дозаряджає від мережі: буде ~40%, а треба 50%$/);
+  expect(updateReason(table, plan, now, () => 40)!.text).toMatch(/^з (\d\d:\d\d) таблиця не дозаряджає від мережі; о \1 буде ~40%, а треба 50%$/);
   expect(updateReason(table, plan, now)!.text).toMatch(/^з \d\d:\d\d таблиця не дозаряджає від мережі, а треба 50%$/);
+});
+
+test("готовність: waste називає час, коли потрібний рівень той самий", () => {
+  const start = kyivToEpoch("2026-12-16", 0);
+  const table = [{ time: "00:00", soc: 70, gridCharge: true }];
+  const levels = Array.from({ length: 288 }, (_, i) => ready(i < 6 ? 50 : 30));
+  expect(updateReason(table, levels, start)!.text).toBe("з 00:30 до 12:00 у таблиці «не нижче 70%», а треба «не нижче 30%»");
 });

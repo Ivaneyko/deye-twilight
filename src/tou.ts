@@ -158,12 +158,12 @@ export function updateReason(
       if ((low || !slot.gridCharge) && (expected === undefined || expected < n - 5)) {
         const text = low
           ? `з ${kyivTime(ts)} таблиця тримає ${slot.soc}%, а треба ${n}%`
-          : `з ${kyivTime(ts)} таблиця не дозаряджає від мережі${expected === undefined ? "" : `: буде ~${Math.round(expected)}%`}, а треба ${n}%`;
+          : `з ${kyivTime(ts)} таблиця не дозаряджає від мережі${expected === undefined ? "" : `; о ${kyivTime(ts)} буде ~${Math.round(expected)}%`}, а треба ${n}%`;
         return { kind: "unsafe", text };
       }
       if (slot.soc - n >= 15) {
         readySteps++;
-        readyRun.add(ts, slot, "", n);
+        readyRun.add(ts, slot, String(n), n);
       }
       continue;
     }
@@ -188,7 +188,7 @@ export function updateReason(
     const r = readyRun.longest();
     return {
       kind: "waste",
-      text: `з ${kyivTime(r.from)} до ${kyivTime(r.to)} у таблиці «${slotLabel(r.slot)}», а треба «не нижче ${r.maxWant}%»`,
+      text: `з ${kyivTime(r.from)} до ${kyivTime(r.to)} у таблиці «${slotLabel(r.slot)}», а треба «не нижче ${r.want}%»`,
     };
   }
   return null;
@@ -199,7 +199,7 @@ export function updateReason(
  * рівнем (key), щоб «а треба …» в тексті було правдою для всього названого часу.
  */
 class Run {
-  private best: { from: number; to: number; slot: TouSlot; key: string; want: number; grid: boolean; maxWant: number } | null = null;
+  private best: { from: number; to: number; slot: TouSlot; key: string; want: number; grid: boolean } | null = null;
   private cur: NonNullable<Run["best"]> | null = null;
   private count = 0;
   private bestCount = 0;
@@ -208,10 +208,9 @@ class Run {
     const c = this.cur;
     if (c && c.to === ts && c.key === key && c.slot.time === slot.time && c.slot.soc === slot.soc && c.slot.gridCharge === slot.gridCharge) {
       c.to = ts + STEP;
-      c.maxWant = Math.max(c.maxWant, want);
       this.count++;
     } else {
-      this.cur = { from: ts, to: ts + STEP, slot, key, want, grid, maxWant: want };
+      this.cur = { from: ts, to: ts + STEP, slot, key, want, grid };
       this.count = 1;
     }
     if (this.count > this.bestCount) {
