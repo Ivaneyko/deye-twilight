@@ -43,6 +43,15 @@ test("світла немає поза графіком: одне поперед
   expect(again.messages.some((m) => m.includes("поза графіком"))).toBe(false);
 });
 
+test("світла немає поза графіком при сильному сонці: пояснює, що ймовірно висока напруга", () => {
+  const sunny = tick(snap({ gridOn: false, solarKwNow: 2.8 }), emptyState());
+  expect(sunny.messages).toContain(
+    "⚡ Світла немає поза графіком. Панелі дають 2,8 кВт: схоже, через сусідню сонячну ферму в мережі висока напруга, і інвертор від неї відключився.",
+  );
+  const dim = tick(snap({ gridOn: false, solarKwNow: 1.5 }), emptyState());
+  expect(dim.messages).toContain("⚡ Світла немає поза графіком.");
+});
+
 test("світло запізнюється після відключення: 20 хв мовчимо, далі кажемо, коли мали дати", () => {
   const at = (min: number) => snap({ gridOn: false, now: outage.end + min * 60_000 });
   const early = tick(at(0), emptyState());

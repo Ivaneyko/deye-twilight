@@ -10,6 +10,8 @@ import { behavesSame, buildTable, desiredLevels, formatTable, updateReason } fro
 
 const DAY = 24 * 3600_000;
 const REMIND_BEFORE_MS = 60 * 60_000;
+/** Від такої генерації панелей сусідня сонячна ферма теж на повній і напруга в мережі стрибає. */
+const SUNNY_GRID_TRIP_KW = 2;
 
 /** Високе споживання має втриматися між двома запусками, щоб не тривожити через чайник. */
 const LOAD_CONFIRM_MS = 10 * 60_000;
@@ -87,7 +89,9 @@ export function tick(snap: Snapshot, state: State, options: TickOptions = {}): T
     const late = overdueOutage(snap);
     const text = late && snap.now - late.end < 3 * 3600_000
       ? `⚡ Світло мали дати о ${clock(late.end, true)}, але його досі немає.`
-      : "⚡ Світла немає поза графіком.";
+      : snap.solarKwNow !== null && snap.solarKwNow >= SUNNY_GRID_TRIP_KW
+        ? `⚡ Світла немає поза графіком. Панелі дають ${n(snap.solarKwNow, 1)} кВт: схоже, через сусідню сонячну ферму в мережі висока напруга, і інвертор від неї відключився.`
+        : "⚡ Світла немає поза графіком.";
     once(`unscheduled:${Math.floor(snap.now / 3600_000)}`, text);
   }
   if (snap.stale) once(`stale:${Math.floor(snap.now / 3600_000)}`, "📡 Дані інвертора застарілі: перевір інтернет або стік");
