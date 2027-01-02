@@ -195,7 +195,31 @@ test("графіка немає: за добу таблицю майже не п
     expect(text).not.toContain("(можливе)");
     expect(text).toContain("батарея весь час готова до відключення (4 год)");
   }
-  expect(summaries.slice(1).every((t) => t.includes("графіка досі немає, оновив рівні готовності"))).toBe(true);
+  expect(summaries.every((t) => !t.includes("таблиця не така, як план"))).toBe(true);
+});
+
+test("графіка немає: прогноз сонця гуляє щогодини, а таблицю переписуємо не більше разу після першого запису", () => {
+  const midnight = kyivToEpoch("2026-12-16");
+  const load = (ts: number) => (((ts - midnight) / 3600_000 + 24) % 24 < 7 ? 0.23 : 1 + (((ts - midnight) / 3600_000) % 24 < 9 ? 0.2 : 0));
+  let state = emptyState();
+  let slots = settings(25).slots;
+  let writes = 0;
+  for (let t = midnight; t < midnight + 24 * 3600_000; t += 15 * 60_000) {
+    const hour = Math.floor((t - midnight) / 3600_000);
+    const factor = 1 + (hour % 2 === 0 ? 0.08 : -0.08);
+    const solar = (ts: number) => {
+      const h = ((ts - midnight) / 3600_000 + 24) % 24;
+      return h >= 9 && h < 15 ? 2 * factor : 0;
+    };
+    const r = tick(snap({ now: t, soc: 60, load, solar, settings: { ...settings(25), slots }, schedule: unknownFrom(midnight) }), state, { live: true });
+    state = r.state;
+    if (r.write) {
+      writes++;
+      slots = r.write.table;
+      state.writes.push(t);
+    }
+  }
+  expect(writes).toBeLessThanOrEqual(2);
 });
 
 test("/full: дозаряд до 100% негайно, а коли заповнилась чи минув термін — звичайний режим", () => {

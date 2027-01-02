@@ -122,3 +122,62 @@ test("перевірка таблиці перед записом і людсь�
   expect(text).toContain("віддати в будинок до 30%");
   expect(text).toContain("тримати заряд");
 });
+
+// Рівні готовності до відключення, якого в графіку немає: floor == soc == N, possible.
+const ready = (n: number): Level => ({ soc: n, grid: true, floor: n, possible: true });
+
+test("готовність: таблиця на один крок нижча — терпимо, на два — ні", () => {
+  const table = [{ time: "00:00", soc: 50, gridCharge: true }];
+  const fresh = () => Array.from({ length: 288 }, () => ready(55));
+  expect(updateReason(table, fresh(), now)).toBeNull();
+  const two = updateReason(table, Array.from({ length: 288 }, () => ready(60)), now);
+  expect(two).toMatchObject({ kind: "unsafe" });
+  expect(two!.text).toMatch(/^з \d\d:\d\d таблиця тримає 50%, а треба 60%$/);
+});
+
+test("готовність: межа підйому зсунулась на крок — не переписуємо", () => {
+  // Таблиця: 55% з 08:00; план хоче 55% з 07:55 (до того 50%).
+  const table = [
+    { time: "00:00", soc: 50, gridCharge: true },
+    { time: "08:00", soc: 55, gridCharge: true },
+  ];
+  const start = kyivToEpoch("2026-12-16", 6 * 60);
+  const levels = Array.from({ length: 288 }, (_, i) => ready(start + i * STEP >= kyivToEpoch("2026-12-16", 7 * 60 + 55) ? 55 : 50));
+  expect(updateReason(table, levels, start)).toBeNull();
+});
+
+test("готовність: таблиця вища на 10% — не дивує, на 15% понад 3 год — waste з фактами", () => {
+  const start = kyivToEpoch("2026-12-16", 0);
+  const high = (soc: number) => [{ time: "00:00", soc, gridCharge: true }];
+  const plan = (n: number) => Array.from({ length: 288 }, () => ready(n));
+  expect(updateReason(high(60), plan(50), start)).toBeNull();
+  const waste = updateReason(high(65), plan(50), start);
+  expect(waste?.kind).toBe("waste");
+  expect(waste!.text).toMatch(/^з 00:00 до \d\d:\d\d у таблиці «не нижче 65%», а треба «не нижче 50%»$/);
+  expect(waste!.text).not.toContain("таблиця не така, як план");
+});
+
+test("готовність: таблиця без дозаряду — небезпечно, лише коли заряд справді впаде", () => {
+  const table = [{ time: "00:00", soc: 30, gridCharge: false }];
+  const plan = Array.from({ length: 288 }, () => ready(50));
+  // Рівно на крок (5%) нижче — допуск; помітно нижче — небезпечно.
+  expect(updateReason(table, plan, now, () => 45)?.kind).not.toBe("unsafe");
+  expect(updateReason(table, plan, now, () => 40)?.kind).toBe("unsafe");
+  expect(updateReason(table, plan, now, () => 60)?.kind).not.toBe("unsafe");
+});
+
+test("жорсткий рівень (не готовність): 100% проти таблиці 95% — небезпечно", () => {
+  const table = [{ time: "00:00", soc: 95, gridCharge: true }];
+  const firm: Level = { soc: 100, grid: true, floor: 100 };
+  const r = updateReason(table, Array.from({ length: 288 }, () => firm), now);
+  expect(r).toMatchObject({ kind: "unsafe" });
+  expect(r!.text).toContain("100%");
+});
+
+test("жорсткий waste: факти замість «таблиця не така, як план»", () => {
+  const table = buildTable(day([0, 120, charge(90)]), now);
+  const r = updateReason(table, day(), now);
+  expect(r?.kind).toBe("waste");
+  expect(r!.text).toMatch(/^з \d\d:\d\d до \d\d:\d\d у таблиці «.+», а треба «.+»$/);
+  expect(r!.text).not.toContain("таблиця не така, як план");
+});

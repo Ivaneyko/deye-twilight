@@ -139,3 +139,15 @@ test("на кінець відключення лишається запас, п
   // Після відключення запас уже не потрібен: від мережі його не добираємо.
   expect(p.windows.at(-1)!.gridKwh).toBe(0);
 });
+
+test("готовність без графіка: possible лише коли потреба вища за резерв", () => {
+  const unknown = { from: 0, sequences: [[{ offset: 0, duration: 4 * HOUR }]] };
+  const base = { outages: [], unknown, tableLevels: true, soc: 60 };
+  const low = run({ ...base, reserve: () => 20 });
+  expect(low.goals.some((g) => g.level?.possible === true)).toBe(true);
+  // Резерв (напр. /full) вищий за готовність: рівень жорсткий, без possible.
+  const full = run({ ...base, reserve: () => 100 });
+  const levels = full.goals.filter((g) => g.level).map((g) => g.level!);
+  expect(levels.length).toBeGreaterThan(0);
+  expect(levels.every((l) => !l.possible && l.floor === 100)).toBe(true);
+});

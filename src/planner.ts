@@ -201,11 +201,15 @@ export function makePlan(input: PlanInput): Plan {
     goals.map((g) => {
       const held = ready.get(g.ts);
       // Готовність не скасовує вищої нижньої межі (напр. /full — до 100%).
-      const kwh = held === undefined ? undefined : Math.max(held, toKwh(input.reserve(g.ts)));
+      const reserve = toKwh(input.reserve(g.ts));
+      const kwh = held === undefined ? undefined : Math.max(held, reserve);
       // Таблиця добова: остання година доби наперед за годинником сусідить із «зараз»,
       // і при стисканні проміжків її рівень потрапив би на сьогодні. Він перерахується, коли той час наблизиться.
       if (kwh !== undefined && g.ts >= now + 23 * HOUR) return { ts: g.ts, level: null };
-      return kwh === undefined ? g : { ts: g.ts, level: { soc: toSoc(level(kwh)), grid: true, floor: toSoc(kwh), possible: true } };
+      if (kwh === undefined) return g;
+      // Піднята нижня межа (/full, постійний запас), що перевищує готовність, — тверда, без допуску.
+      const possible = held! > reserve || reserve <= minKwh;
+      return { ts: g.ts, level: { soc: toSoc(level(kwh)), grid: true, floor: toSoc(kwh), ...(possible && { possible }) } };
     });
 
   const simulate = (mode: "current" | "planned") => {

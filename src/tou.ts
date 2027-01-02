@@ -128,7 +128,8 @@ export interface UpdateReason {
 /**
  * Чи варто переписувати таблицю:
  * - unsafe: з поточною таблицею заряд опуститься нижче потрібного, або треба дозаряд, а його немає;
- * - waste: понад годину таблиця поводиться не так, як план (зайвий розряд чи заряд).
+ * - waste: понад годину таблиця поводиться не так, як план (зайвий розряд чи заряд);
+ *   для рівнів готовності без графіка — лише коли таблиця щонайменше на 15% вища понад 3 год.
  * socAt — прогноз заряду з поточною таблицею: низький рівень у таблиці не страшний,
  * якщо батарея до нього не встигне розрядитися (напр. 100% за пів години до 35% не сяде).
  */
@@ -139,31 +140,83 @@ export function updateReason(
   socAt?: ((ts: number) => number | undefined) | null,
 ): UpdateReason | null {
   if (!current?.length) return { kind: "initial", text: "таблиці ще немає" };
-  let differentSteps = 0;
+  // Рівні готовності (possible) без графіка дрейфують на крок-два між запусками:
+  // там переписуємо лише за справжньої нестачі, а дрібні розбіжності — не привід.
+  let firmSteps = 0;
+  let readySteps = 0;
+  const firmRun = new Run();
+  const readyRun = new Run();
   for (let i = 0; i < Math.min(levels.length, CHECK_STEPS); i++) {
     const want = levels[i];
     if (!want || (want.possible && i >= CHECK_POSSIBLE_STEPS)) continue;
     const ts = now + i * STEP;
     const slot = slotAt(current, ts);
     const expected = socAt?.(ts);
-    const readiness = `графіка досі немає, оновив рівні готовності до відключення з ${kyivTime(ts)}`;
+    if (want.possible) {
+      const n = want.floor;
+      const short = n - slot.soc >= 10 || !slot.gridCharge;
+      if (short && (expected === undefined || expected < n - 5)) {
+        return { kind: "unsafe", text: `з ${kyivTime(ts)} таблиця тримає ${slot.soc}%, а треба ${n}%` };
+      }
+      if (slot.soc - n >= 15) {
+        readySteps++;
+        readyRun.add(ts, slot, n);
+      }
+      continue;
+    }
     if (slot.soc < want.floor && (expected === undefined || expected < want.floor - 0.5)) {
-      if (want.possible) return { kind: "unsafe", text: readiness };
       const was = expected === undefined ? "" : ` (з поточною таблицею буде ~${Math.round(expected)}%)`;
       return { kind: "unsafe", text: `о ${kyivTime(ts)} заряд опуститься нижче потрібних ${want.floor}%${was}` };
     }
     if (want.grid && !(slot.gridCharge && slot.soc >= want.soc)) {
-      if (want.possible) return { kind: "unsafe", text: readiness };
       return { kind: "unsafe", text: `о ${kyivTime(ts)} треба дозарядити до ${want.soc}%` };
     }
-    // На можливе відключення запас на крок більший — не привід переписувати таблицю.
-    const tolerance = want.possible ? 5 : 0;
-    if (Math.abs(slot.soc - want.soc) > tolerance || slot.gridCharge !== want.grid) differentSteps++;
+    if (slot.soc !== want.soc || slot.gridCharge !== want.grid) {
+      firmSteps++;
+      firmRun.add(ts, slot, want.soc, want.grid);
+    }
   }
-  if (differentSteps >= 12) {
-    return { kind: "waste", text: `понад ${Math.round((differentSteps * 5) / 60)} год таблиця не така, як план` };
+  if (firmSteps >= 12) {
+    const r = firmRun.longest();
+    const wanted = slotLabel({ time: "", soc: r.want, gridCharge: r.grid });
+    return { kind: "waste", text: `з ${kyivTime(r.from)} до ${kyivTime(r.to)} у таблиці «${slotLabel(r.slot)}», а треба «${wanted}»` };
+  }
+  if (readySteps >= 36) {
+    const r = readyRun.longest();
+    return {
+      kind: "waste",
+      text: `з ${kyivTime(r.from)} до ${kyivTime(r.to)} у таблиці «${slotLabel(r.slot)}», а треба «не нижче ${r.maxWant}%»`,
+    };
   }
   return null;
+}
+
+/** Найдовша послідовність підряд кроків, що мають той самий проміжок таблиці. */
+class Run {
+  private best: { from: number; to: number; slot: TouSlot; want: number; grid: boolean; maxWant: number } | null = null;
+  private cur: NonNullable<Run["best"]> | null = null;
+  private count = 0;
+  private bestCount = 0;
+
+  add(ts: number, slot: TouSlot, want: number, grid = true) {
+    const c = this.cur;
+    if (c && c.to === ts && c.slot.time === slot.time && c.slot.soc === slot.soc && c.slot.gridCharge === slot.gridCharge) {
+      c.to = ts + STEP;
+      c.maxWant = Math.max(c.maxWant, want);
+      this.count++;
+    } else {
+      this.cur = { from: ts, to: ts + STEP, slot, want, grid, maxWant: want };
+      this.count = 1;
+    }
+    if (this.count > this.bestCount) {
+      this.bestCount = this.count;
+      this.best = this.cur!;
+    }
+  }
+
+  longest() {
+    return this.best!;
+  }
 }
 
 /** Чи поводяться дві таблиці майже однаково найближчі 20 год (різниця менша за годину). */
