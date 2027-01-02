@@ -181,3 +181,20 @@ test("жорсткий waste: факти замість «таблиця не т
   expect(r!.text).toMatch(/^з \d\d:\d\d до \d\d:\d\d у таблиці «.+», а треба «.+»$/);
   expect(r!.text).not.toContain("таблиця не така, як план");
 });
+
+test("waste: «а треба» правдиве для всього названого часу, коли план змінюється в межах проміжку", () => {
+  const start = kyivToEpoch("2026-12-16", 0);
+  const table = [{ time: "00:00", soc: 50, gridCharge: true }];
+  const firm = (soc: number): Level => ({ soc, grid: true, floor: soc });
+  const levels = Array.from({ length: 288 }, (_, i) => firm(i < 24 ? 40 : 30));
+  const r = updateReason(table, levels, start);
+  expect(r?.kind).toBe("waste");
+  expect(r!.text).toBe("з 02:00 до 20:00 у таблиці «не нижче 50%», а треба «не нижче 30%»");
+});
+
+test("готовність: таблиця без дозаряду — текст каже саме це, з очікуваним зарядом", () => {
+  const table = [{ time: "00:00", soc: 100, gridCharge: false }];
+  const plan = Array.from({ length: 288 }, () => ready(50));
+  expect(updateReason(table, plan, now, () => 40)!.text).toMatch(/^з \d\d:\d\d таблиця не дозаряджає від мережі: буде ~40%, а треба 50%$/);
+  expect(updateReason(table, plan, now)!.text).toMatch(/^з \d\d:\d\d таблиця не дозаряджає від мережі, а треба 50%$/);
+});

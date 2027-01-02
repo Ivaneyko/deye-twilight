@@ -140,7 +140,7 @@ export function updateReason(
   socAt?: ((ts: number) => number | undefined) | null,
 ): UpdateReason | null {
   if (!current?.length) return { kind: "initial", text: "таблиці ще немає" };
-  // Рівні готовності (possible) без графіка дрейфують на крок-два між запусками:
+  // Рівні готовності (possible) без графіка дрейфують на крок між запусками:
   // там переписуємо лише за справжньої нестачі, а дрібні розбіжності — не привід.
   let firmSteps = 0;
   let readySteps = 0;
@@ -154,13 +154,16 @@ export function updateReason(
     const expected = socAt?.(ts);
     if (want.possible) {
       const n = want.floor;
-      const short = n - slot.soc >= 10 || !slot.gridCharge;
-      if (short && (expected === undefined || expected < n - 5)) {
-        return { kind: "unsafe", text: `з ${kyivTime(ts)} таблиця тримає ${slot.soc}%, а треба ${n}%` };
+      const low = n - slot.soc >= 10;
+      if ((low || !slot.gridCharge) && (expected === undefined || expected < n - 5)) {
+        const text = low
+          ? `з ${kyivTime(ts)} таблиця тримає ${slot.soc}%, а треба ${n}%`
+          : `з ${kyivTime(ts)} таблиця не дозаряджає від мережі${expected === undefined ? "" : `: буде ~${Math.round(expected)}%`}, а треба ${n}%`;
+        return { kind: "unsafe", text };
       }
       if (slot.soc - n >= 15) {
         readySteps++;
-        readyRun.add(ts, slot, n);
+        readyRun.add(ts, slot, "", n);
       }
       continue;
     }
@@ -173,7 +176,7 @@ export function updateReason(
     }
     if (slot.soc !== want.soc || slot.gridCharge !== want.grid) {
       firmSteps++;
-      firmRun.add(ts, slot, want.soc, want.grid);
+      firmRun.add(ts, slot, `${want.soc}|${want.grid}`, want.soc, want.grid);
     }
   }
   if (firmSteps >= 12) {
@@ -191,21 +194,24 @@ export function updateReason(
   return null;
 }
 
-/** Найдовша послідовність підряд кроків, що мають той самий проміжок таблиці. */
+/**
+ * Найдовша послідовність підряд кроків з тим самим проміжком таблиці й тим самим бажаним
+ * рівнем (key), щоб «а треба …» в тексті було правдою для всього названого часу.
+ */
 class Run {
-  private best: { from: number; to: number; slot: TouSlot; want: number; grid: boolean; maxWant: number } | null = null;
+  private best: { from: number; to: number; slot: TouSlot; key: string; want: number; grid: boolean; maxWant: number } | null = null;
   private cur: NonNullable<Run["best"]> | null = null;
   private count = 0;
   private bestCount = 0;
 
-  add(ts: number, slot: TouSlot, want: number, grid = true) {
+  add(ts: number, slot: TouSlot, key: string, want: number, grid = true) {
     const c = this.cur;
-    if (c && c.to === ts && c.slot.time === slot.time && c.slot.soc === slot.soc && c.slot.gridCharge === slot.gridCharge) {
+    if (c && c.to === ts && c.key === key && c.slot.time === slot.time && c.slot.soc === slot.soc && c.slot.gridCharge === slot.gridCharge) {
       c.to = ts + STEP;
       c.maxWant = Math.max(c.maxWant, want);
       this.count++;
     } else {
-      this.cur = { from: ts, to: ts + STEP, slot, want, grid, maxWant: want };
+      this.cur = { from: ts, to: ts + STEP, slot, key, want, grid, maxWant: want };
       this.count = 1;
     }
     if (this.count > this.bestCount) {

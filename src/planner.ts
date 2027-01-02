@@ -207,8 +207,8 @@ export function makePlan(input: PlanInput): Plan {
       // і при стисканні проміжків її рівень потрапив би на сьогодні. Він перерахується, коли той час наблизиться.
       if (kwh !== undefined && g.ts >= now + 23 * HOUR) return { ts: g.ts, level: null };
       if (kwh === undefined) return g;
-      // Піднята нижня межа (/full, постійний запас), що перевищує готовність, — тверда, без допуску.
-      const possible = held! > reserve || reserve <= minKwh;
+      // /full (межа 100%) — тверда, без допуску; решта — готовність до можливого відключення.
+      const possible = reserve < b.capacityKwh;
       return { ts: g.ts, level: { soc: toSoc(level(kwh)), grid: true, floor: toSoc(kwh), ...(possible && { possible }) } };
     });
 
